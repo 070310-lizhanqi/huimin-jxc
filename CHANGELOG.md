@@ -2,6 +2,13 @@
 
 本项目遵循「版本 = 一轮审查 + 修复」的节奏。带 ⚠️ 的条目为影响账务正确性或安全性的修复。
 
+## v0.6.1（2026-11-30）
+
+安全、运维与交付增强（发布安装包 `zhanhui-jxc-setup-0.6.1.exe`）：
+- **内置定时自动备份**：新增 `AUTO_BACKUP_ENABLED` 与 `AUTO_BACKUP_INTERVAL_HOURS` 配置、`createBackupSnapshot` 与 `startAutoBackupScheduler`，定时生成 `backup-auto-*.db`、写入 `backup.auto` 审计日志并按保留策略自动清理；`GET /api/backup/list` 返回 `autoBackup` 状态并在设置页展示。
+- **业务员隐藏成本/毛利权限**：新增 `hideCostForClerk`（默认开启）与 `POST /api/setting/permissions`，对后端档案/库存/报表/账龄/看板等接口及前端 7 大业务视图与导出执行成本价、入库成本、库存金额与毛利脱敏。
+- **CI Docker 容器冒烟测试**：`.github/workflows/ci.yml` 新增 `docker-smoke` 任务，验证镜像构建及容器启动后 `/health`、`/ready` 探针与匿名登录接口可用性。
+
 ## v0.6.0（2026-11-26）
 
 企业级工程全面升级（`feat/enterprise-upgrade` 并入 `master`）：

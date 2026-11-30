@@ -4,7 +4,9 @@
 
 面向小微批发与零售商户的企业级进销存管理系统：涵盖商品档案、采购入库、销售出库、调拨盘点、FIFO 批次成本、资金收付款、多维报表对账与操作审计追踪。
 
-**v0.6.0** · **MIT License** · SQLite WAL 单机事务强一致性 · 零外部数据库 · 离线零构建前端 · 开箱支持容器与桌面端
+**v0.6.1** · **MIT License** · SQLite WAL 单机事务强一致性 · 零外部数据库 · 离线零构建前端 · 开箱支持容器与桌面端
+
+> **v0.6.1 亮点**：新增服务内置定时自动备份（`AUTO_BACKUP_*`，生成 `backup-auto-*.db` 并写入 `backup.auto` 审计日志与滚动保留）、业务员成本/毛利权限隐藏（`hideCostForClerk` + `POST /api/setting/permissions`，前后端 7 大视图与导出统一脱敏），以及 CI Docker 容器构建与运行态冒烟验证（`docker-smoke`）。
 
 ---
 

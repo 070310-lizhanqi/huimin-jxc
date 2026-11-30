@@ -4,7 +4,9 @@
 
 An enterprise-hardened inventory, purchasing, sales, stock, and cash-settlement management system for small wholesale and retail businesses: master data catalog, purchase receiving, sales shipping, transfers, stocktaking, FIFO batch costing, receipts/payments, reconciled reports, and audit logging.
 
-**v0.6.0** · **MIT License** · SQLite WAL transactional consistency · Zero external database · Offline zero-build frontend · Docker & Electron ready
+**v0.6.1** · **MIT License** · SQLite WAL transactional consistency · Zero external database · Offline zero-build frontend · Docker & Electron ready
+
+> **v0.6.1 Highlights**: Added built-in scheduled auto-backup (`AUTO_BACKUP_*`, generating `backup-auto-*.db` with `backup.auto` audit logs and rolling retention), clerk cost/profit hiding permission (`hideCostForClerk` + `POST /api/setting/permissions` across backend APIs, 7 UI views, and exports), and CI Docker container build & runtime smoke testing (`docker-smoke`).
 
 ---
 
