@@ -13,6 +13,8 @@ const SettingsPage = {
     const prefix = reactive({});
     const noMode = ref('day');
     const print = reactive({ company: '', address: '', phone: '', footer: '', showLogo: true });
+    const permissions = reactive({ hideCostForClerk: true });
+    const permBusy = ref(false);
     const defaults = ref({});
     const DOC_LABELS = {
       stockin: '采购入库',
@@ -60,6 +62,10 @@ const SettingsPage = {
         defaults.value = r.defaults || {};
         noMode.value = r.noMode || 'day';
         Object.assign(print, r.print || {});
+        if (r.permissions) {
+          permissions.hideCostForClerk = r.permissions.hideCostForClerk !== false;
+          store.permissions.hideCostForClerk = permissions.hideCostForClerk;
+        }
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -125,6 +131,10 @@ const SettingsPage = {
         Object.assign(prefix, r.prefix || {});
         noMode.value = r.noMode || 'day';
         Object.assign(print, r.print || {});
+        if (r.permissions) {
+          permissions.hideCostForClerk = r.permissions.hideCostForClerk !== false;
+          store.permissions.hideCostForClerk = permissions.hideCostForClerk;
+        }
         toast('已恢复默认');
       } catch (e) {
         toast(forbiddenErr(e) || e.message, 'error');
@@ -262,6 +272,26 @@ const SettingsPage = {
     /** 系统所有者 = 首个账套（teamId 1）的管理员 */
     const isOwner = computed(() => auth.user?.teamId === 1 && auth.user?.role === 'admin');
 
+    async function savePermissions() {
+      if (!isAdmin.value) return toast('仅管理员可修改权限', 'error');
+      permBusy.value = true;
+      try {
+        const r = await api.post('/setting/permissions', {
+          teamId: store.teamId,
+          hideCostForClerk: permissions.hideCostForClerk,
+        });
+        permissions.hideCostForClerk = r.permissions?.hideCostForClerk !== false;
+        store.permissions.hideCostForClerk = permissions.hideCostForClerk;
+        await refreshBase(['products']);
+        toast('员工权限已保存');
+      } catch (e) {
+        permissions.hideCostForClerk = !permissions.hideCostForClerk;
+        toast(forbiddenErr(e) || e.message, 'error');
+      } finally {
+        permBusy.value = false;
+      }
+    }
+
     /* ---- 开放注册（邀请码）管理 ---- */
     /* B-安14：后端 GET 不再回显邀请码明文，只返回 enabled 与是否已设置。
        前端只存「是否已设置」状态，输入框永远不回填原码；留空 = 保持原码不变。 */
@@ -318,6 +348,7 @@ const SettingsPage = {
     /* ---- 数据备份与恢复 ---- */
     const backups = ref([]);
     const backupDir = ref('');
+    const autoBackup = ref(null);
     const backupLoading = ref(false);
     const backupBusy = ref(false);
     /** 恢复重连轮询的句柄（setup 顶层持有，卸载时统一清理） */
@@ -358,8 +389,9 @@ const SettingsPage = {
 
     const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB');
     const fmtBackupName = (f) => {
-      const m = f.match(/^backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-[a-z0-9]{4})?\.db$/);
-      return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : f;
+      const m = f.match(/^backup-(auto-)?(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-[a-z0-9]{4})?\.db$/);
+      if (!m) return f;
+      return `${m[2]}-${m[3]}-${m[4]} ${m[5]}:${m[6]}:${m[7]}${m[1] ? '（自动）' : ''}`;
     };
 
     async function loadBackups() {
@@ -368,6 +400,7 @@ const SettingsPage = {
         const r = await api.get('/backup/list');
         backups.value = r.rows || [];
         backupDir.value = r.dir || '';
+        autoBackup.value = r.autoBackup || null;
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -498,6 +531,9 @@ const SettingsPage = {
       auth,
       isAdmin,
       isOwner,
+      permissions,
+      permBusy,
+      savePermissions,
       users,
       userLoading,
       userBusy,
@@ -518,6 +554,7 @@ const SettingsPage = {
       saveRegConf,
       backups,
       backupDir,
+      autoBackup,
       backupLoading,
       backupBusy,
       loadBackups,
@@ -655,6 +692,17 @@ const SettingsPage = {
         <span v-if="!isAdmin" class="muted" style="font-size:12.5px">仅管理员可管理团队用户</span>
       </div>
 
+      <template v-if="isAdmin">
+        <div class="card-title" style="margin:24px 0 4px">业务员权限控制</div>
+        <div class="muted" style="font-size:12.5px;margin-bottom:12px">
+          开启后，普通员工（clerk）在商品档案、库存查询、库存流水、报表与工作台中均无法查看进价、成本单价、库存货值与毛利，且后端接口会直接脱敏。
+        </div>
+        <div class="de-grid" style="grid-template-columns:auto 1fr;align-items:center;column-gap:12px;row-gap:8px">
+          <label style="font-weight:500">对员工隐藏成本与毛利</label>
+          <div><el-switch v-model="permissions.hideCostForClerk" :disabled="permBusy" @change="savePermissions"/></div>
+        </div>
+      </template>
+
       <!-- 开放注册（邀请码）：系统所有者允许其他人自建独立账套 -->
       <template v-if="isOwner">
         <div class="card-title" style="margin:24px 0 4px">开放注册（邀请码）</div>
@@ -691,6 +739,12 @@ const SettingsPage = {
         <button class="btn" @click="loadBackups">刷新</button>
         <span class="muted" style="font-size:12.5px">恢复会让服务重启一次（约几秒），重启完成前请勿操作。</span>
         <button v-if="restoreFailed" class="btn" @click="retryRestore">再次尝试</button>
+      </div>
+      <div v-if="autoBackup" class="muted" style="font-size:12px;margin-bottom:10px">
+        内置定时备份：<b>{{ autoBackup.enabled ? ('已启用（每 ' + autoBackup.intervalHours + ' 小时自动执行一次）') : '已关闭' }}</b>
+        <template v-if="autoBackup.lastRunAt"> · 最近执行：{{ autoBackup.lastRunAt.replace('T', ' ').slice(0, 19) }}</template>
+        <template v-if="autoBackup.lastFile">（{{ autoBackup.lastFile }}）</template>
+        <template v-if="autoBackup.lastError"> · 最近异常：{{ autoBackup.lastError }}</template>
       </div>
       <table class="tbl">
         <thead><tr><th>备份时间</th><th style="width:110px" class="r">大小</th><th style="width:250px">操作</th></tr></thead>

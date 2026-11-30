@@ -67,6 +67,8 @@ Copy `.env.example` to `.env` before customizing (`.env` is gitignored). Startup
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `LOG_FORMAT` | `pretty` (`json` in `production`) | `pretty` \| `json` |
 | `BACKUP_KEEP_COUNT` | `30` | Retained rolling backup snapshots (`1`–`365`) |
+| `AUTO_BACKUP_ENABLED` | `1` (`0` in `test`) | Enable built-in scheduled automatic backups (`1`/`0`/`true`/`false`) |
+| `AUTO_BACKUP_INTERVAL_HOURS` | `24` | Built-in automatic backup interval in hours (`1`–`168`) |
 
 Generate a strong secret:
 

@@ -11,6 +11,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Request, Response, Router } from 'express';
 import { sendError } from './infra/errors';
+import { shouldHideCost } from './middleware/rbac';
 import { allocateDocDiscounts, roundHalfAwayFromZero, roundQty } from './shared/money';
 
 function pad(n: number): string {
@@ -77,64 +78,68 @@ export function mountDashboard(router: Router, db: DatabaseSync): void {
       )
       .get(teamId, from, to) as { amt: number; cnt: number };
 
-    // 毛利：商品维度净额 - 历史采购均价（估算） × 净数量（只算 stockout/sret）
-    // 明细取 (docId, productId) 级并带整单折扣：净额按行金额占比分摊折扣
-    // （与 /report/product 完全同口径——否则带折扣的销售在两页算出两个毛利）
-    const profitRows = db
-      .prepare(
-        `SELECT i.docId, i.productId, d.type, d.discount,
-                SUM(i.qty) AS qty, SUM(i.amount) AS amount
-         FROM doc_item i JOIN doc d ON d.id = i.docId
-         WHERE d.teamId = ? AND d.status = 'audit' AND d.type IN ('stockout', 'sret')
-           AND d.date >= ? AND d.date <= ?
-         GROUP BY i.docId, i.productId`,
-      )
-      .all(teamId, from, to) as Array<{
-      docId: number;
-      productId: number;
-      type: string;
-      discount: number;
-      qty: number;
-      amount: number;
-    }>;
-    // 历史采购均价（估算），与 /report/product 同口径：零价入库（unitCost<=0）
-    // 不计入分母，全零价商品 avgCost 为 NULL、调用方回落到 purchasePrice。
-    // 不是真正的加权平均成本（全历史累计、无零库存重置，见 C-数1）。
-    const costs = db
-      .prepare(
-        `SELECT l.productId,
-                SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
-                  / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
-         FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
-         WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
-           AND d.date <= ?
-         GROUP BY l.productId`,
-      )
-      .all(teamId, to) as Array<{ productId: number; avgCost: number }>;
-    const costMap = new Map<number, number>(costs.map((c) => [c.productId, c.avgCost]));
-    const priceRows = db.prepare('SELECT id, purchasePrice FROM product WHERE teamId = ?').all(teamId) as Array<{
-      id: number;
-      purchasePrice: number;
-    }>;
-    const priceMap = new Map<number, number>(priceRows.map((p) => [p.id, p.purchasePrice]));
+    const hideCost = shouldHideCost(db, req);
+    let grossProfit: number | null = null;
+    if (!hideCost) {
+      // 毛利：商品维度净额 - 历史采购均价（估算） × 净数量（只算 stockout/sret）
+      // 明细取 (docId, productId) 级并带整单折扣：净额按行金额占比分摊折扣
+      // （与 /report/product 完全同口径——否则带折扣的销售在两页算出两个毛利）
+      const profitRows = db
+        .prepare(
+          `SELECT i.docId, i.productId, d.type, d.discount,
+                  SUM(i.qty) AS qty, SUM(i.amount) AS amount
+           FROM doc_item i JOIN doc d ON d.id = i.docId
+           WHERE d.teamId = ? AND d.status = 'audit' AND d.type IN ('stockout', 'sret')
+             AND d.date >= ? AND d.date <= ?
+           GROUP BY i.docId, i.productId`,
+        )
+        .all(teamId, from, to) as Array<{
+        docId: number;
+        productId: number;
+        type: string;
+        discount: number;
+        qty: number;
+        amount: number;
+      }>;
+      // 历史采购均价（估算），与 /report/product 同口径：零价入库（unitCost<=0）
+      // 不计入分母，全零价商品 avgCost 为 NULL、调用方回落到 purchasePrice。
+      // 不是真正的加权平均成本（全历史累计、无零库存重置，见 C-数1）。
+      const costs = db
+        .prepare(
+          `SELECT l.productId,
+                  SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
+                    / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
+           FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
+           WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
+             AND d.date <= ?
+           GROUP BY l.productId`,
+        )
+        .all(teamId, to) as Array<{ productId: number; avgCost: number }>;
+      const costMap = new Map<number, number>(costs.map((c) => [c.productId, c.avgCost]));
+      const priceRows = db.prepare('SELECT id, purchasePrice FROM product WHERE teamId = ?').all(teamId) as Array<{
+        id: number;
+        purchasePrice: number;
+      }>;
+      const priceMap = new Map<number, number>(priceRows.map((p) => [p.id, p.purchasePrice]));
 
-    // 毛利：整单折扣按行金额占比分摊（与 /report/product 同口径）后按商品归集净量净额，
-    // 先累加精确浮点再一次性 round——每商品先 round 会累计 ±N/2 分舍入误差
-    const netLine = allocateDocDiscounts(profitRows);
-    const perProd = new Map<number, { qty: number; amt: number }>();
-    for (const r of profitRows) {
-      const a = perProd.get(r.productId) ?? { qty: 0, amt: 0 };
-      const sign = r.type === 'stockout' ? 1 : -1;
-      a.qty = roundQty(a.qty + sign * r.qty);
-      a.amt += sign * (netLine.get(`${r.docId}:${r.productId}`) ?? r.amount);
-      perProd.set(r.productId, a);
+      // 毛利：整单折扣按行金额占比分摊（与 /report/product 同口径）后按商品归集净量净额，
+      // 先累加精确浮点再一次性 round——每商品先 round 会累计 ±N/2 分舍入误差
+      const netLine = allocateDocDiscounts(profitRows);
+      const perProd = new Map<number, { qty: number; amt: number }>();
+      for (const r of profitRows) {
+        const a = perProd.get(r.productId) ?? { qty: 0, amt: 0 };
+        const sign = r.type === 'stockout' ? 1 : -1;
+        a.qty = roundQty(a.qty + sign * r.qty);
+        a.amt += sign * (netLine.get(`${r.docId}:${r.productId}`) ?? r.amount);
+        perProd.set(r.productId, a);
+      }
+      let grossProfitFloat = 0;
+      for (const [pid, a] of perProd) {
+        const unitCost = costMap.get(pid) ?? priceMap.get(pid) ?? 0;
+        grossProfitFloat += a.amt - a.qty * unitCost;
+      }
+      grossProfit = roundHalfAwayFromZero(grossProfitFloat);
     }
-    let grossProfitFloat = 0;
-    for (const [pid, a] of perProd) {
-      const unitCost = costMap.get(pid) ?? priceMap.get(pid) ?? 0;
-      grossProfitFloat += a.amt - a.qty * unitCost;
-    }
-    const grossProfit = roundHalfAwayFromZero(grossProfitFloat);
 
     res.json({
       range,

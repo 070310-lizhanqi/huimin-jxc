@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Request, Response, Router } from 'express';
 import { validBizDate } from './db';
 import { sendError } from './infra/errors';
+import { shouldHideCost } from './middleware/rbac';
 import { allocateDocDiscounts, lineAmount, roundQty, type DiscountableLine } from './shared/money';
 
 function rangeOf(req: Request): { from: string; to: string; error: string | null } {
@@ -207,19 +208,25 @@ export function mountJxcReports(router: Router, db: DatabaseSync): void {
     // 成本（与 aging.ts / report.ts 同口径：历史采购均价（估算），零价入库不计入分母，
     // 全零价商品 avgCost 为 NULL、调用方回落到 purchasePrice；加 d.date <= 今天 上限，
     // 未来业务日期的补录入库不参与当前成本估算）
+    const hideCost = shouldHideCost(db, req);
     const end2 = end;
-    const costs = db
-      .prepare(
-        `SELECT l.productId,
-                SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
-                  / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
-         FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
-         WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
-           AND d.date <= ?
-         GROUP BY l.productId`,
-      )
-      .all(teamId, end2) as Array<{ productId: number; avgCost: number }>;
-    const costMap = new Map<number, number>(costs.map((c) => [c.productId, c.avgCost]));
+    const costMap = hideCost
+      ? new Map<number, number>()
+      : new Map<number, number>(
+          (
+            db
+              .prepare(
+                `SELECT l.productId,
+                        SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
+                          / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
+                 FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
+                 WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
+                   AND d.date <= ?
+                 GROUP BY l.productId`,
+              )
+              .all(teamId, end2) as Array<{ productId: number; avgCost: number }>
+          ).map((c) => [c.productId, c.avgCost]),
+        );
 
     const products = db
       .prepare('SELECT id, name, spec, unit, purchasePrice, lowQty FROM product WHERE teamId = ?')
@@ -236,8 +243,8 @@ export function mountJxcReports(router: Router, db: DatabaseSync): void {
       const qty = stockMap.get(p.id) ?? 0;
       const outQty = outMap.get(p.id) ?? 0;
       const avgDailyOut = outQty / windowDays;
-      const unitCost = Math.round(costMap.get(p.id) ?? p.purchasePrice);
-      const amount = lineAmount(qty, unitCost);
+      const unitCost = hideCost ? null : Math.round(costMap.get(p.id) ?? p.purchasePrice);
+      const amount = unitCost === null ? null : lineAmount(qty, unitCost);
       // 可售天数：无出库记录时视为无限
       const saleableDays = avgDailyOut > 0 ? Math.floor(qty / avgDailyOut) : null;
       // 建议补货：可售天数 < 15 天时补到 30 天用量
@@ -259,11 +266,12 @@ export function mountJxcReports(router: Router, db: DatabaseSync): void {
       };
     });
     rows.sort((a, b) => {
-      // 可售天数升序（null 视为无限，排最后），再按库存金额降序
+      // 可售天数升序（null 视为无限，排最后），再按库存金额/库存数量降序
       const da = a.saleableDays === null ? Number.MAX_SAFE_INTEGER : a.saleableDays;
       const db2 = b.saleableDays === null ? Number.MAX_SAFE_INTEGER : b.saleableDays;
       if (da !== db2) return da - db2;
-      return b.amount - a.amount;
+      if (a.amount !== null && b.amount !== null) return b.amount - a.amount;
+      return b.qty - a.qty;
     });
 
     res.json({ from: start, to: end, windowDays, rows });

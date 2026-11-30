@@ -8,6 +8,7 @@ import type { Request, Response, Router } from 'express';
 import { validBizDate } from './db';
 import { sendError } from './infra/errors';
 import { parseOptionalPositiveInt } from './infra/validate';
+import { shouldHideCost } from './middleware/rbac';
 import { allocateDocDiscounts, roundHalfAwayFromZero, roundQty, type DiscountableLine } from './shared/money';
 
 export { allocateDocDiscounts, roundHalfAwayFromZero, type DiscountableLine };
@@ -28,16 +29,16 @@ interface ProductReportRow {
   prodName: string;
   unit: string | null;
   spec: string | null;
-  purchasePrice: number;
+  purchasePrice: number | null;
   saleQty: number;
   retQty: number;
   saleAmount: number;
   retAmount: number;
-  avgCost: number;
+  avgCost: number | null;
   netQty: number;
   netAmount: number;
-  estCost: number;
-  estProfit: number;
+  estCost: number | null;
+  estProfit: number | null;
 }
 
 interface CustomerReportRow {
@@ -205,22 +206,46 @@ export function mountReports(router: Router, db: DatabaseSync): void {
     // 如赠品/价缺省）不计入分母，否则会把均价拖低。改口径后同期报表数字会变
     // （零价入库不再拖低均价，均价与货值/毛利估算随之上升），属修正值。
     // 全零价商品 avgCost 为 NULL，调用方回落到 purchasePrice。
-    const costs = db
-      .prepare(
-        `SELECT l.productId,
-                SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
-                  / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
-         FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
-         WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
-           AND d.date <= ?
-         GROUP BY l.productId`,
-      )
-      .all(teamId, to) as Array<{ productId: number; avgCost: number }>;
-    const costMap = new Map<number, number>(costs.map((c) => [c.productId, c.avgCost]));
+    const hideCost = shouldHideCost(db, req);
+    const costMap = hideCost
+      ? new Map<number, number>()
+      : new Map<number, number>(
+          (
+            db
+              .prepare(
+                `SELECT l.productId,
+                        SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
+                          / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
+                 FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
+                 WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
+                   AND d.date <= ?
+                 GROUP BY l.productId`,
+              )
+              .all(teamId, to) as Array<{ productId: number; avgCost: number }>
+          ).map((c) => [c.productId, c.avgCost]),
+        );
     const out: ProductReportRow[] = rows.map((r) => {
-      const avgCost = costMap.get(r.productId) ?? r.purchasePrice;
       const netQty = roundQty(r.saleQty - r.retQty);
       const netAmount = r.saleAmount - r.retAmount;
+      if (hideCost) {
+        return {
+          productId: r.productId,
+          prodName: r.prodName,
+          unit: r.unit,
+          spec: r.spec,
+          purchasePrice: null,
+          saleQty: r.saleQty,
+          retQty: r.retQty,
+          saleAmount: r.saleAmount,
+          retAmount: r.retAmount,
+          avgCost: null,
+          netQty,
+          netAmount,
+          estCost: null,
+          estProfit: null,
+        };
+      }
+      const avgCost = costMap.get(r.productId) ?? r.purchasePrice;
       const estCost = roundHalfAwayFromZero(netQty * avgCost);
       return {
         productId: r.productId,

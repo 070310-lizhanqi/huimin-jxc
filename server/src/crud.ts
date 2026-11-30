@@ -152,6 +152,10 @@ export interface CrudConfig {
   validate?: (body: Record<string, unknown>) => string | null;
   /** 额外的关键词搜索列（如商品的 barcode/spec），与 name 一并 LIKE */
   kwFields?: string[];
+  /** 写入前按请求角色/上下文裁剪或覆盖请求体（如隐藏进价权限下剥离 purchasePrice） */
+  sanitizeBody?: (body: Record<string, unknown>, req: Request, mode: 'create' | 'update') => void;
+  /** 返回行前按请求角色/上下文脱敏（如隐藏进价权限下置空 purchasePrice） */
+  transformRow?: (row: Record<string, unknown>, req: Request) => Record<string, unknown>;
 }
 
 export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): void {
@@ -190,8 +194,11 @@ export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): vo
       const total = (
         db.prepare(`SELECT COUNT(*) AS c FROM ${cfg.table} WHERE ${where}`).get(...whereArgs) as { c: number }
       ).c;
-      const list = db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...whereArgs, rows, (page - 1) * rows);
-      return res.json({ rows: list, total, page, rowsPerPage: rows });
+      const list = db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...whereArgs, rows, (page - 1) * rows) as Array<
+        Record<string, unknown>
+      >;
+      const out = cfg.transformRow ? list.map((r) => cfg.transformRow!(r, req)) : list;
+      return res.json({ rows: out, total, page, rowsPerPage: rows });
     }
     const args: Value[] = [...whereArgs];
     let listSql = sql;
@@ -204,14 +211,17 @@ export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): vo
       listSql += ` LIMIT ?`;
       args.push(CRUD_MAX_ROWS);
     }
-    return res.json(db.prepare(listSql).all(...args));
+    const list = db.prepare(listSql).all(...args) as Array<Record<string, unknown>>;
+    const out = cfg.transformRow ? list.map((r) => cfg.transformRow!(r, req)) : list;
+    return res.json(out);
   });
 
   router.post(`/${cfg.table}`, (req: Request, res: Response) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return sendError(req, res, 400, '请求体必须是对象', 'VALIDATION_ERROR');
     }
-    const body = req.body as Record<string, unknown>;
+    const body = { ...(req.body as Record<string, unknown>) };
+    if (cfg.sanitizeBody) cfg.sanitizeBody(body, req, 'create');
     const teamIdParsed = parsePositiveInt(body.teamId, 'teamId');
     if (!teamIdParsed.ok) return sendError(req, res, 400, 'teamId 不能为空', 'VALIDATION_ERROR');
     const teamId = teamIdParsed.value;
@@ -248,7 +258,7 @@ export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): vo
         entityId: newId,
         detail: { name: body.name ?? null },
       });
-      return res.json(row);
+      return res.json(cfg.transformRow ? cfg.transformRow(row, req) : row);
     } catch (e) {
       const mapped = mapCrudWriteError(e);
       if (mapped) return sendError(req, res, mapped.statusCode, mapped.message, mapped.code);
@@ -261,7 +271,8 @@ export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): vo
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       return sendError(req, res, 400, '请求体必须是对象', 'VALIDATION_ERROR');
     }
-    const body = req.body as Record<string, unknown>;
+    const body = { ...(req.body as Record<string, unknown>) };
+    if (cfg.sanitizeBody) cfg.sanitizeBody(body, req, 'update');
     const teamIdParsed = parsePositiveInt(body.teamId, 'teamId');
     if (!teamIdParsed.ok) return sendError(req, res, 400, 'teamId 不能为空', 'VALIDATION_ERROR');
     const teamId = teamIdParsed.value;
@@ -303,7 +314,7 @@ export function mountCrud(router: Router, db: DatabaseSync, cfg: CrudConfig): vo
         entityId: id,
         detail: { fields: present },
       });
-      return res.json(row);
+      return res.json(cfg.transformRow ? cfg.transformRow(row as Record<string, unknown>, req) : row);
     } catch (e) {
       const mapped = mapCrudWriteError(e);
       if (mapped) return sendError(req, res, mapped.statusCode, mapped.message, mapped.code);

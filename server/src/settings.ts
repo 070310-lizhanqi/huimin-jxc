@@ -54,6 +54,11 @@ export const DEFAULT_PRINT: PrintConf = {
 };
 
 const PRINT_KEY = 'print';
+const HIDE_COST_FOR_CLERK_KEY = 'hideCostForClerk';
+
+export interface TeamPermissionConf {
+  hideCostForClerk: boolean;
+}
 
 function getSetting(db: DatabaseSync, teamId: number, key: string): string | null {
   const row = db.prepare(`SELECT value FROM setting WHERE teamId = ? AND key = ?`).get(teamId, key) as
@@ -114,6 +119,11 @@ export function loadPrint(db: DatabaseSync, teamId: number): PrintConf {
   return { ...DEFAULT_PRINT };
 }
 
+/** 是否对员工角色隐藏进价、成本单价、库存货值与毛利（默认开启以保护商业底价） */
+export function loadHideCostForClerk(db: DatabaseSync, teamId: number): boolean {
+  return getSetting(db, teamId, HIDE_COST_FOR_CLERK_KEY) !== '0';
+}
+
 export function mountSettings(router: Router, db: DatabaseSync): void {
   /**
    * A-安3（后端）：设置写接口仅管理员可用，与 backup.ts 同款 requireAdmin 守卫。
@@ -152,8 +162,43 @@ export function mountSettings(router: Router, db: DatabaseSync): void {
       prefix: loadPrefix(db, teamId),
       noMode: loadNoMode(db, teamId),
       print: loadPrint(db, teamId),
+      permissions: { hideCostForClerk: loadHideCostForClerk(db, teamId) },
       defaults: DEFAULT_PREFIX,
     });
+  });
+
+  /** 保存员工权限配置（隐藏进价/成本/毛利开关） */
+  router.post('/setting/permissions', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return sendError(req, res, 400, '请求体必须是对象', 'VALIDATION_ERROR');
+    }
+    const body = req.body as Record<string, unknown>;
+    const teamRes = parsePositiveInt(body.teamId, 'teamId');
+    if (!teamRes.ok) {
+      return sendError(
+        req,
+        res,
+        400,
+        body.teamId === undefined || body.teamId === '' || body.teamId === 0 || body.teamId === '0'
+          ? 'teamId 不能为空'
+          : teamRes.error,
+        'VALIDATION_ERROR',
+      );
+    }
+    if (typeof body.hideCostForClerk !== 'boolean') {
+      return sendError(req, res, 400, 'hideCostForClerk 必须是布尔值', 'VALIDATION_ERROR');
+    }
+    const teamId = teamRes.value;
+    setSetting(db, teamId, HIDE_COST_FOR_CLERK_KEY, body.hideCostForClerk ? '1' : '0');
+    recordAuditFromRequest(db, req, {
+      teamId,
+      action: 'setting.permissions',
+      entityType: 'setting',
+      entityId: HIDE_COST_FOR_CLERK_KEY,
+      detail: { hideCostForClerk: body.hideCostForClerk },
+    });
+    return res.json({ ok: true, permissions: { hideCostForClerk: body.hideCostForClerk } });
   });
 
   /** 保存单据编号前缀 */
@@ -327,6 +372,8 @@ export function mountSettings(router: Router, db: DatabaseSync): void {
       db.prepare(`DELETE FROM setting WHERE teamId = ? AND key = ?`).run(teamId, PRINT_KEY);
     if (scope === 'all' || scope === 'noMode')
       db.prepare(`DELETE FROM setting WHERE teamId = ? AND key = 'noMode'`).run(teamId);
+    if (scope === 'all' || scope === 'permissions')
+      db.prepare(`DELETE FROM setting WHERE teamId = ? AND key = ?`).run(teamId, HIDE_COST_FOR_CLERK_KEY);
     recordAuditFromRequest(db, req, {
       teamId,
       action: 'setting.reset',
@@ -338,6 +385,7 @@ export function mountSettings(router: Router, db: DatabaseSync): void {
       prefix: loadPrefix(db, teamId),
       noMode: loadNoMode(db, teamId),
       print: loadPrint(db, teamId),
+      permissions: { hideCostForClerk: loadHideCostForClerk(db, teamId) },
     });
   });
 }

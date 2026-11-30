@@ -16,6 +16,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Request, Response, Router } from 'express';
 import { sendError } from './infra/errors';
+import { shouldHideCost } from './middleware/rbac';
 import { roundHalfAwayFromZero, roundQty } from './shared/money';
 
 /** 账龄分桶边界（天）。最后一段为「超过 720 天」。 */
@@ -383,18 +384,24 @@ export function mountAging(router: Router, db: DatabaseSync): void {
     // 历史采购均价（估算），只算截至今天的采购入库流水，与报表口径一致；
     // 不加日期上限会把"未来补录的历史入库"也计入，成本被往回带的采购价污染；
     // 零价入库（unitCost<=0）不计入分母，全零价商品 avgCost 为 NULL、调用方回落到 purchasePrice
-    const costs = db
-      .prepare(
-        `SELECT l.productId,
-                SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
-                  / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
-         FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
-         WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
-           AND d.date <= ?
-         GROUP BY l.productId`,
-      )
-      .all(teamId, now) as Array<{ productId: number; avgCost: number }>;
-    const costMap = new Map<number, number>(costs.map((c) => [c.productId, c.avgCost]));
+    const hideCost = shouldHideCost(db, req);
+    const costMap = hideCost
+      ? new Map<number, number>()
+      : new Map<number, number>(
+          (
+            db
+              .prepare(
+                `SELECT l.productId,
+                        SUM(CASE WHEN l.unitCost > 0 THEN l.qty * l.unitCost ELSE 0 END) * 1.0
+                          / NULLIF(SUM(CASE WHEN l.unitCost > 0 THEN l.qty ELSE 0 END), 0) AS avgCost
+                 FROM stock_ledger l JOIN doc d ON d.id = l.refDocId
+                 WHERE l.teamId = ? AND l.direction = 'in' AND d.type = 'stockin' AND d.status = 'audit'
+                   AND d.date <= ?
+                 GROUP BY l.productId`,
+              )
+              .all(teamId, now) as Array<{ productId: number; avgCost: number }>
+          ).map((c) => [c.productId, c.avgCost]),
+        );
 
     const stocks = db
       .prepare(
@@ -416,15 +423,15 @@ export function mountAging(router: Router, db: DatabaseSync): void {
       warehouseName: string | null;
     }>;
 
-    const totals: Record<string, number> = {
-      d30: 0,
-      d60: 0,
-      d90: 0,
-      d180: 0,
-      d360: 0,
-      d720: 0,
-      over720: 0,
-      total: 0,
+    const totals: Record<string, number | null> = {
+      d30: hideCost ? null : 0,
+      d60: hideCost ? null : 0,
+      d90: hideCost ? null : 0,
+      d180: hideCost ? null : 0,
+      d360: hideCost ? null : 0,
+      d720: hideCost ? null : 0,
+      over720: hideCost ? null : 0,
+      total: hideCost ? null : 0,
       qty: 0,
     };
     const items: Array<{
@@ -435,7 +442,7 @@ export function mountAging(router: Router, db: DatabaseSync): void {
       qty: number;
       firstDate: string | null;
       days: number;
-      amount: number;
+      amount: number | null;
       bucket: string;
     }> = [];
 
@@ -444,11 +451,12 @@ export function mountAging(router: Router, db: DatabaseSync): void {
       const firstDate = firstMap.get(key) ?? null;
       const days = firstDate ? daysBetween(firstDate, now) : 0;
       const bucket = bucketOf(days);
-      const unitCost = costMap.get(s.productId) ?? s.purchasePrice;
-      const amount = roundHalfAwayFromZero(s.qty * unitCost);
-      totals[bucket] += amount;
-      totals.total += amount;
-      totals.qty = roundQty(totals.qty + s.qty);
+      const amount = hideCost ? null : roundHalfAwayFromZero(s.qty * (costMap.get(s.productId) ?? s.purchasePrice));
+      if (amount !== null) {
+        totals[bucket] = (totals[bucket] ?? 0) + amount;
+        totals.total = (totals.total ?? 0) + amount;
+      }
+      totals.qty = roundQty((totals.qty ?? 0) + s.qty);
       items.push({
         productId: s.productId,
         prodName: s.prodName,

@@ -11,6 +11,7 @@ const AgingPage = {
     const chartEl = ref(null);
     let chart = null;
     /* 请求序守卫：快速切页签时旧响应不得覆盖新数据 */
+    const showCost = computed(() => canSeeCost());
     const guard = seqGuard();
 
     const BUCKET_LABELS = AGING_LABELS;
@@ -87,6 +88,7 @@ const AgingPage = {
     }
 
     async function renderChart() {
+      if (mode.value === 'stock' && !showCost.value) return;
       if (!chartEl.value) return;
       try {
         await loadEcharts();
@@ -155,6 +157,12 @@ const AgingPage = {
     const cards = computed(() => {
       const t = totals.value || {};
       if (mode.value === 'stock') {
+        if (!showCost.value) {
+          return [
+            { label: '库存数量', val: fmtQty(t.qty) },
+            { label: '库存记录', val: `${rows.value.length} 条` },
+          ];
+        }
         return [
           { label: '库存货值', val: fmtMoney(t.total) },
           { label: '库存数量', val: fmtQty(t.qty) },
@@ -190,7 +198,7 @@ const AgingPage = {
             首次入库: r.firstDate || '',
             库龄天数: r.days,
             账龄区间: BUCKET_LABELS[BUCKET_KEYS.indexOf(r.bucket)] || '',
-            金额: r.amount == null ? '' : (r.amount / 100).toFixed(2),
+            ...(showCost.value ? { 金额: r.amount == null ? '' : (r.amount / 100).toFixed(2) } : {}),
           })),
           [
             { key: '商品', label: '商品' },
@@ -200,7 +208,7 @@ const AgingPage = {
             { key: '首次入库', label: '首次入库' },
             { key: '库龄天数', label: '库龄天数' },
             { key: '账龄区间', label: '账龄区间' },
-            { key: '金额', label: '金额' },
+            ...(showCost.value ? [{ key: '金额', label: '金额' }] : []),
           ],
         );
         return;
@@ -261,6 +269,7 @@ const AgingPage = {
       clearDrill,
       sortDir,
       toggleSort,
+      showCost,
       goDocs,
     };
   },
@@ -286,7 +295,7 @@ const AgingPage = {
       </div>
     </div>
 
-    <div class="card" style="margin:12px 0">
+    <div class="card" style="margin:12px 0" v-if="!(mode === 'stock' && !showCost)">
       <div class="card-title" style="margin-bottom:8px">
         账龄分布（元）
         <a v-if="drillBucket" class="lnk" style="margin-left:10px;font-size:12.5px" @click="clearDrill">已筛选：{{ bucketLabel(drillBucket) }} ×清除</a>
@@ -327,22 +336,22 @@ const AgingPage = {
       <table class="tbl" v-else>
         <thead><tr>
           <th class="r" style="width:52px">#</th><th>商品</th><th>仓库</th><th>批次</th>
-          <th class="r">数量</th><th>首次入库</th><th class="r">库龄天数</th><th>账龄区间</th><th class="r">金额</th>
+          <th class="r">数量</th><th>首次入库</th><th class="r">库龄天数</th><th>账龄区间</th><th v-if="showCost" class="r">金额</th>
         </tr></thead>
         <tbody>
-          <tr v-if="!sorted.length"><td colspan="9"><div class="empty">{{ rows.length ? '没有匹配的商品' : '没有库存记录' }}</div></td></tr>
+          <tr v-if="!sorted.length"><td :colspan="showCost ? 9 : 8"><div class="empty">{{ rows.length ? '没有匹配的商品' : '没有库存记录' }}</div></td></tr>
           <tr v-for="(r, i) in sorted" :key="r.productId + '-' + r.warehouseId + '-' + (r.batchNo || '')">
             <td class="r muted">{{ i + 1 }}</td>
             <td>{{ r.prodName }}</td><td class="muted">{{ r.warehouseName || '—' }}</td>
             <td class="muted">{{ r.batchNo || '—' }}</td>
             <td class="r">{{ fmtQty(r.qty) }}</td><td class="muted">{{ r.firstDate || '—' }}</td>
             <td class="r" :class="r.days > 360 ? 'stock-low' : ''">{{ r.days }}</td>
-            <td>{{ bucketLabel(r.bucket) }}</td><td class="r">{{ fmtMoney(r.amount) }}</td>
+            <td>{{ bucketLabel(r.bucket) }}</td><td v-if="showCost" class="r">{{ fmtMoney(r.amount) }}</td>
           </tr>
           <tr v-if="sorted.length" style="background:#f7f9fb;font-weight:600">
             <td colspan="4" style="text-align:right">合计</td>
-            <td class="r">{{ fmtQty(totals.qty) }}</td><td colspan="3"></td>
-            <td class="r">{{ fmtMoney(totals.total) }}</td>
+            <td class="r">{{ fmtQty(totals.qty) }}</td><td :colspan="showCost ? 3 : 3"></td>
+            <td v-if="showCost" class="r">{{ fmtMoney(totals.total) }}</td>
           </tr>
         </tbody>
       </table>

@@ -34,6 +34,7 @@ const ForecastPage = {
     const fmtDays = (d) => (d === null ? '—' : d >= 999 ? '999+' : String(d));
     const dayClass = (d) => (d === null ? '' : d < 15 ? 'stock-low' : d < 30 ? 'txt-warn' : '');
 
+    const showCost = computed(() => canSeeCost());
     function doExport() {
       if (!shown.value.length) return toast('没有可导出的数据', 'warning');
       exportCsv(
@@ -46,8 +47,12 @@ const ForecastPage = {
           统计期出库: r.outQty,
           日均出库: r.avgDailyOut,
           可售天数: fmtDays(r.saleableDays),
-          单位成本: r.unitCost == null ? '' : (r.unitCost / 100).toFixed(2),
-          库存金额: r.amount == null ? '' : (r.amount / 100).toFixed(2),
+          ...(showCost.value
+            ? {
+                单位成本: r.unitCost == null ? '' : (r.unitCost / 100).toFixed(2),
+                库存金额: r.amount == null ? '' : (r.amount / 100).toFixed(2),
+              }
+            : {}),
           建议补货: r.suggestQty,
         })),
         [
@@ -58,15 +63,19 @@ const ForecastPage = {
           { key: '统计期出库', label: '统计期出库' },
           { key: '日均出库', label: '日均出库' },
           { key: '可售天数', label: '可售天数' },
-          { key: '单位成本', label: '单位成本(元)' },
-          { key: '库存金额', label: '库存金额(元)' },
+          ...(showCost.value
+            ? [
+                { key: '单位成本', label: '单位成本(元)' },
+                { key: '库存金额', label: '库存金额(元)' },
+              ]
+            : []),
           { key: '建议补货', label: '建议补货' },
         ],
       );
     }
 
     onMounted(load);
-    return { days, loading, rows, kw, shown, warnCount, load, doExport, fmtMoney, fmtQty, fmtDays, dayClass };
+    return { days, loading, rows, kw, shown, warnCount, showCost, load, doExport, fmtMoney, fmtQty, fmtDays, dayClass };
   },
   template: `
   <div class="page-card">
@@ -94,7 +103,7 @@ const ForecastPage = {
         <thead><tr>
           <th class="r" style="width:52px">#</th><th>商品</th><th>规格</th><th>单位</th>
           <th class="r">当前库存</th><th class="r">期出库</th><th class="r">日均出库</th>
-          <th class="r">可售天数</th><th class="r">单位成本</th><th class="r">库存金额</th><th class="r">建议补货</th>
+          <th class="r">可售天数</th><th v-if="showCost" class="r">单位成本</th><th v-if="showCost" class="r">库存金额</th><th class="r">建议补货</th>
         </tr></thead>
         <tbody>
           <tr v-for="(r, i) in shown" :key="r.productId">
@@ -103,7 +112,7 @@ const ForecastPage = {
             <td class="r" :class="r.lowQty && r.qty <= r.lowQty ? 'stock-low' : ''">{{ fmtQty(r.qty) }}</td>
             <td class="r">{{ fmtQty(r.outQty) }}</td><td class="r">{{ r.avgDailyOut }}</td>
             <td class="r" :class="dayClass(r.saleableDays)">{{ fmtDays(r.saleableDays) }}</td>
-            <td class="r">{{ fmtMoney(r.unitCost) }}</td><td class="r">{{ fmtMoney(r.amount) }}</td>
+            <td v-if="showCost" class="r">{{ fmtMoney(r.unitCost) }}</td><td v-if="showCost" class="r">{{ fmtMoney(r.amount) }}</td>
             <td class="r">
               <b v-if="r.suggestQty > 0" class="stock-low">{{ r.suggestQty }}</b>
               <a v-if="r.suggestQty > 0" class="lnk" style="margin-left:6px" @click="nav('#/doc/purchase?type=stockin&new=1')"
@@ -111,7 +120,7 @@ const ForecastPage = {
               <span v-if="!(r.suggestQty > 0)" class="muted">—</span>
             </td>
           </tr>
-          <tr v-if="!shown.length"><td colspan="11"><div class="empty">没有商品数据</div></td></tr>
+          <tr v-if="!shown.length"><td :colspan="showCost ? 11 : 9"><div class="empty">没有商品数据</div></td></tr>
         </tbody>
       </table>
     </div>

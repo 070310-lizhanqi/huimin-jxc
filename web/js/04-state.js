@@ -15,6 +15,7 @@ const store = reactive({
   accounts: [],
   units: [],
   print: { company: '', address: '', phone: '', footer: '', showLogo: true },
+  permissions: { hideCostForClerk: true },
   loaded: false,
   /* 低库存角标（顶栏铃铛）：pickTeam 后刷新，数据来自 /stats/dashboard */
   lowStockCount: 0,
@@ -65,14 +66,21 @@ async function loadBase() {
     }
   });
   if (failed.length) console.warn('[loadBase] 部分档案加载失败：', failed.join(', '));
-  // 打印抬头（失败不阻塞主流程）
+  // 打印抬头与角色权限（失败不阻塞主流程）
   try {
     const s = await api.get('/setting/get', { teamId: t });
     if (s && s.print) store.print = s.print;
+    if (s && s.permissions) store.permissions = { ...store.permissions, ...s.permissions };
   } catch {
     /* 忽略 */
   }
 }
+
+/** 当前登录用户是否允许查看进价、成本单价、库存货值与毛利 */
+function canSeeCost() {
+  return auth.user?.role === 'admin' || !store.permissions?.hideCostForClerk;
+}
+window.canSeeCost = canSeeCost;
 /**
  * B-前1 局部刷新：增删改后只重拉被改的那一个档案集合（如改商品只拉 /product），
  * 不再全量重拉 9 个档案 + 打印设置。keys 用 store 的集合名

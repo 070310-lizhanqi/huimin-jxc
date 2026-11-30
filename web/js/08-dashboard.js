@@ -147,18 +147,23 @@ const DashboardPage = {
           sub: fmtMoney(s.receiptAmount) + ' 元',
         },
         // 毛利是金额不是张数：加 ¥ 前缀并降一号字，避免和上面三个计数挤在同一视觉层级
-        {
-          label: '毛利',
-          num: Number(s.grossProfit || 0) / 100,
-          decimals: 2,
-          unit: '',
-          prefix: '¥',
-          sub: '净销售额 − 成本',
-          money: true,
-        },
+        ...(showCost.value
+          ? [
+              {
+                label: '毛利',
+                num: Number(s.grossProfit || 0) / 100,
+                decimals: 2,
+                unit: '',
+                prefix: '¥',
+                sub: '净销售额 − 成本',
+                money: true,
+              },
+            ]
+          : []),
       ];
     });
 
+    const showCost = computed(() => canSeeCost());
     const lowStockItems = computed(() =>
       (stats.value?.lowStockItems ?? []).map((r) => ({
         ...r,
@@ -700,6 +705,7 @@ const DashboardPage = {
       reloadAll,
       loadSales,
       loadDash,
+      showCost,
       store,
       fmtMoney,
       prodLabel,
@@ -790,7 +796,7 @@ const DashboardPage = {
         </div>
         <div class="dash-mini">
           <div class="dmi"><span>库存总量</span><b><count-up :value="Number(stats?.totalQty ?? 0)"/></b></div>
-          <div class="dmi"><span>库存货值</span><b><count-up :value="Number(stats?.stockValue ?? 0) / 100" :decimals="2"/></b></div>
+          <div class="dmi" v-if="showCost"><span>库存货值</span><b><count-up :value="Number(stats?.stockValue ?? 0) / 100" :decimals="2"/></b></div>
           <div class="dmi"><span>待处理草稿</span><b><count-up :value="Number(stats?.draftCount ?? 0)"/></b></div>
           <div class="dmi" :class="{ warn: (stats?.lowStockCount ?? 0) > 0 }"><span>低库存预警</span><b><count-up :value="Number(stats?.lowStockCount ?? 0)"/></b></div>
         </div>

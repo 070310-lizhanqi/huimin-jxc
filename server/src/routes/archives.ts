@@ -9,7 +9,7 @@ import { recordAuditFromRequest } from '../infra/audit-log';
 import { BusyError, sendError } from '../infra/errors';
 import { logger } from '../infra/logger';
 import { parseEnum, parseOptionalPositiveInt, parsePositiveInt } from '../infra/validate';
-import { requireAdmin } from '../middleware/rbac';
+import { requireAdmin, shouldHideCost } from '../middleware/rbac';
 import { importProducts } from '../services/product-import-service';
 
 const ACCOUNT_TYPES = ['cash', 'bank', 'wechat', 'alipay', 'other'] as const;
@@ -71,6 +71,13 @@ export function mountArchiveRoutes(api: Router, db: DatabaseSync): void {
       'archived',
     ],
     kwFields: ['barcode', 'spec'],
+    sanitizeBody: (body, req, mode) => {
+      if (shouldHideCost(db, req)) {
+        if (mode === 'update') delete body.purchasePrice;
+        else body.purchasePrice = 0;
+      }
+    },
+    transformRow: (row, req) => (shouldHideCost(db, req) ? { ...row, purchasePrice: null } : row),
     validate: (body) => {
       if (body.catId !== undefined && body.catId !== null && body.catId !== '') {
         const parsed = parseOptionalPositiveInt(body.catId, 'catId');

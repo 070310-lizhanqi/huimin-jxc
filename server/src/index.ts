@@ -7,6 +7,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createApp } from './app';
+import { startAutoBackupScheduler } from './backup';
 import { ConfigError, initConfig } from './config/env';
 import type { AppConfig } from './config/env';
 import { dataDir, migrate, openDb, tryCheckpoint } from './db';
@@ -286,6 +287,10 @@ function listenOn(firstPort: number, tries: number): Promise<{ server: http.Serv
   if (port !== firstPort) {
     logger.warn('Preferred port unavailable; shifted to fallback port', { preferredPort: firstPort, actualPort: port });
   }
+  const autoBackup = startAutoBackupScheduler(db, {
+    enabled: appConfig.autoBackupEnabled,
+    intervalHours: appConfig.autoBackupIntervalHours,
+  });
   try {
     const runtimeDir = path.join(__dirname, '..', '..', '.tools');
     fs.mkdirSync(runtimeDir, { recursive: true });
@@ -299,6 +304,7 @@ function listenOn(firstPort: number, tries: number): Promise<{ server: http.Serv
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info('Graceful shutdown initiated', { signal });
+    autoBackup.stop();
     try {
       await Promise.race([
         new Promise<void>((resolve) => server.close(() => resolve())),

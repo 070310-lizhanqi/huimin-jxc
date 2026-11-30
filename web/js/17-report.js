@@ -153,16 +153,21 @@ const ReportPage = {
       ];
     });
 
+    const showCost = computed(() => canSeeCost());
     const cards = computed(() => {
       if (tab.value in RANK_DIMS) return rankCards.value;
       const t = sales.value.totals || {};
       return [
         { label: '净销售额', val: fmtMoney((t.saleAmount || 0) - (t.retAmount || 0)), icon: 'TrendCharts' },
-        {
-          label: '毛利（估算）',
-          val: fmtMoney(products.value.reduce((a, r) => a + (r.estProfit || 0), 0)),
-          icon: 'Histogram',
-        },
+        ...(showCost.value
+          ? [
+              {
+                label: '毛利（估算）',
+                val: fmtMoney(products.value.reduce((a, r) => a + (r.estProfit || 0), 0)),
+                icon: 'Histogram',
+              },
+            ]
+          : []),
         { label: '销售单数', val: t.orderCount || 0, icon: 'Tickets' },
         { label: '退货金额', val: fmtMoney(t.retAmount || 0), icon: 'RefreshLeft' },
       ];
@@ -200,8 +205,7 @@ const ReportPage = {
             单位: r.unit || '',
             净数量: r.netQty,
             净销售额: fmtMoney(r.netAmount),
-            加权成本: fmtMoney(r.avgCost || 0),
-            毛利估算: fmtMoney(r.estProfit || 0),
+            ...(showCost.value ? { 加权成本: fmtMoney(r.avgCost || 0), 毛利估算: fmtMoney(r.estProfit || 0) } : {}),
           })),
           [
             { key: '排名', label: '排名' },
@@ -209,8 +213,12 @@ const ReportPage = {
             { key: '单位', label: '单位' },
             { key: '净数量', label: '净数量' },
             { key: '净销售额', label: '净销售额' },
-            { key: '加权成本', label: '加权成本' },
-            { key: '毛利估算', label: '毛利估算' },
+            ...(showCost.value
+              ? [
+                  { key: '加权成本', label: '加权成本' },
+                  { key: '毛利估算', label: '毛利估算' },
+                ]
+              : []),
           ],
         );
       } else if (tab.value in RANK_DIMS) {
@@ -373,14 +381,14 @@ const ReportPage = {
       </table>
 
       <table class="tbl" v-else-if="tab === 'product'">
-        <thead><tr><th class="r" style="width:52px">#</th><th>商品</th><th>单位</th><th class="r">净数量</th><th class="r">净销售额</th><th class="r">加权成本</th><th class="r">毛利（估算）</th></tr></thead>
+        <thead><tr><th class="r" style="width:52px">#</th><th>商品</th><th>单位</th><th class="r">净数量</th><th class="r">净销售额</th><th v-if="showCost" class="r">加权成本</th><th v-if="showCost" class="r">毛利（估算）</th></tr></thead>
         <tbody>
           <tr v-for="(r, i) in products" :key="r.productId">
             <td class="r muted">{{ i + 1 }}</td><td>{{ r.prodName }}</td><td>{{ r.unit || '—' }}</td>
-            <td class="r">{{ r.netQty }}</td><td class="r">{{ fmtMoney(r.netAmount) }}</td><td class="r">{{ fmtMoney(r.avgCost || 0) }}</td>
-            <td class="r" :style="{ color: (r.estProfit || 0) < 0 ? '#f56c6c' : '#53a551' }">{{ fmtMoney(r.estProfit || 0) }}</td>
+            <td class="r">{{ r.netQty }}</td><td class="r">{{ fmtMoney(r.netAmount) }}</td><td v-if="showCost" class="r">{{ fmtMoney(r.avgCost || 0) }}</td>
+            <td v-if="showCost" class="r" :style="{ color: (r.estProfit || 0) < 0 ? '#f56c6c' : '#53a551' }">{{ fmtMoney(r.estProfit || 0) }}</td>
           </tr>
-          <tr v-if="!products.length"><td colspan="7" class="muted" style="text-align:center;padding:22px">该范围内没有商品销售数据。</td></tr>
+          <tr v-if="!products.length"><td :colspan="showCost ? 7 : 5" class="muted" style="text-align:center;padding:22px">该范围内没有商品销售数据。</td></tr>
         </tbody>
       </table>
 

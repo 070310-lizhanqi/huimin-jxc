@@ -20,6 +20,8 @@ services:
       LOG_LEVEL: "${LOG_LEVEL:-info}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-30}"
+      AUTO_BACKUP_ENABLED: "${AUTO_BACKUP_ENABLED:-1}"
+      AUTO_BACKUP_INTERVAL_HOURS: "${AUTO_BACKUP_INTERVAL_HOURS:-24}"
     volumes:
       - zhanhui_data:/app/data
     healthcheck:

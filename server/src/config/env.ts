@@ -30,6 +30,8 @@ export interface AppConfig {
   readonly logLevel: LogLevel;
   readonly logFormat: LogFormat;
   readonly backupKeepCount: number;
+  readonly autoBackupEnabled: boolean;
+  readonly autoBackupIntervalHours: number;
 }
 
 export interface ValidateConfigOptions {
@@ -294,6 +296,20 @@ export function validateConfig(rawEnv: NodeJS.ProcessEnv, options: ValidateConfi
   const logFormat = (VALID_LOG_FORMATS.has(rawLogFormat) ? rawLogFormat : defaultLogFormat) as LogFormat;
 
   const backupKeepCount = parseIntRange(rawEnv.BACKUP_KEEP_COUNT, 30, 1, 365, 'BACKUP_KEEP_COUNT', errors);
+  const autoBackupEnabled = parseBooleanFlag(
+    rawEnv.AUTO_BACKUP_ENABLED,
+    nodeEnv !== 'test',
+    'AUTO_BACKUP_ENABLED',
+    errors,
+  );
+  const autoBackupIntervalHours = parseIntRange(
+    rawEnv.AUTO_BACKUP_INTERVAL_HOURS,
+    24,
+    1,
+    168,
+    'AUTO_BACKUP_INTERVAL_HOURS',
+    errors,
+  );
 
   const rawSecret = rawEnv.ORANGE_JWT_SECRET?.trim() ?? '';
   const strictSecretRequired = nodeEnv === 'production' || requireSecret || !isLoopbackBind;
@@ -352,6 +368,8 @@ export function validateConfig(rawEnv: NodeJS.ProcessEnv, options: ValidateConfi
     logLevel,
     logFormat,
     backupKeepCount,
+    autoBackupEnabled,
+    autoBackupIntervalHours,
   });
 }
 

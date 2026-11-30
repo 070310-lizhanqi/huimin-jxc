@@ -89,7 +89,7 @@ const LedgerPage = {
         { key: 'batchNo', label: '批次' },
         { key: 'dir', label: '方向' },
         { key: 'qty', label: '数量' },
-        { key: 'cost', label: '成本单价(元)' },
+        ...(showCost.value ? [{ key: 'cost', label: '成本单价(元)' }] : []),
         { key: 'doc', label: '关联单据' },
       ];
       const mapRow = (l) =>
@@ -101,10 +101,10 @@ const LedgerPage = {
             batchNo: l.batchNo || '—',
             dir: l.direction === 'in' ? '入库' : '出库',
             qty: l.qty,
-            cost: l.unitCost,
+            ...(showCost.value ? { cost: l.unitCost } : {}),
             doc: docNos.value[l.refDocId] ?? '#' + l.refDocId,
           },
-          ['cost'],
+          showCost.value ? ['cost'] : [],
         );
       // 分页时只导当前页容易误解（帮助文档承诺「导出当前筛选结果」）：
       // 与单据列表页同款交互——超过一页就询问，确认后走后端批量导出接口
@@ -133,8 +133,10 @@ const LedgerPage = {
       exportCsv(`库存流水_${todayStr()}.csv`, list.value.map(mapRow), head);
     }
 
+    const showCost = computed(() => canSeeCost());
     onMounted(load);
     return {
+      showCost,
       productId,
       warehouseId,
       fRange,
@@ -177,11 +179,11 @@ const LedgerPage = {
         <span class="muted fb-count">共 {{ total }} 条</span>
       </div>
       <div class="tbl-wrap">
-        <sk-table v-if="loading && !list.length" :rows="8" :cols="8"/>
+        <sk-table v-if="loading && !list.length" :rows="8" :cols="showCost ? 8 : 7"/>
         <table class="tbl" v-else>
-          <thead><tr><th>时间</th><th>商品</th><th>仓库</th><th>批次</th><th>方向</th><th class="r">数量</th><th class="r">成本单价</th><th>关联单据</th></tr></thead>
+          <thead><tr><th>时间</th><th>商品</th><th>仓库</th><th>批次</th><th>方向</th><th class="r">数量</th><th v-if="showCost" class="r">成本单价</th><th>关联单据</th></tr></thead>
           <tbody>
-            <tr v-if="!list.length"><td colspan="8"><div class="empty">暂无流水</div></td></tr>
+            <tr v-if="!list.length"><td :colspan="showCost ? 8 : 7"><div class="empty">暂无流水</div></td></tr>
             <tr v-for="l in list" :key="l.id">
               <td class="muted" style="white-space:nowrap">{{ l.createdAt }}</td>
               <td style="font-weight:500">{{ store.products.find(p => p.id === l.productId)?.name || '#' + l.productId }}</td>
@@ -189,7 +191,7 @@ const LedgerPage = {
               <td>{{ l.batchNo || '—' }}</td>
               <td><span :class="'tag ' + (l.direction === 'in' ? 'tag-audit' : 'tag-void')">{{ l.direction === 'in' ? '入库' : '出库' }}</span></td>
               <td class="r">{{ l.qty }}</td>
-              <td class="r money">{{ fmtMoney(l.unitCost) }}</td>
+              <td v-if="showCost" class="r money">{{ fmtMoney(l.unitCost) }}</td>
               <td><span class="link" @click="viewerId = l.refDocId">{{ docNos[l.refDocId] || ('#' + l.refDocId) }}</span></td>
             </tr>
           </tbody>

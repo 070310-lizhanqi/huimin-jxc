@@ -115,3 +115,76 @@ jobs:
               process.exit(res.status ?? 1);
             })();
           '
+
+  docker-smoke:
+    name: Docker Build & Container Smoke Test
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t zhanhui-jxc:ci-smoke .
+
+      - name: Start container and verify non-root, /health, /ready, and web root
+        run: |
+          SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+          docker run -d --name jxc-ci-smoke \
+            -p 17741:7741 \
+            -e ORANGE_JWT_SECRET="$SECRET" \
+            -e ORANGE_REQUIRE_SECRET=1 \
+            -e ORANGE_ALLOW_HOSTS="127.0.0.1,localhost" \
+            -e AUTO_BACKUP_ENABLED=1 \
+            -e AUTO_BACKUP_INTERVAL_HOURS=24 \
+            zhanhui-jxc:ci-smoke
+
+          CONTAINER_UID=$(docker exec jxc-ci-smoke id -u)
+          echo "Container UID: $CONTAINER_UID"
+          test "$CONTAINER_UID" != "0"
+
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            (async () => {
+              for (let i = 0; i < 60; i++) {
+                try {
+                  const [hRes, rRes] = await Promise.all([
+                    fetch("http://127.0.0.1:17741/health"),
+                    fetch("http://127.0.0.1:17741/ready"),
+                  ]);
+                  if (hRes.ok && rRes.ok) {
+                    const h = await hRes.json();
+                    const r = await rRes.json();
+                    if (h.status !== "ok" || h.version !== pkg.version) {
+                      throw new Error("Unexpected /health: " + JSON.stringify(h));
+                    }
+                    if (r.status !== "ready" || r.schemaVersion !== 3 || r.version !== pkg.version) {
+                      throw new Error("Unexpected /ready: " + JSON.stringify(r));
+                    }
+                    const [rootRes, authRes] = await Promise.all([
+                      fetch("http://127.0.0.1:17741/"),
+                      fetch("http://127.0.0.1:17741/api/auth/status"),
+                    ]);
+                    if (!rootRes.ok || !authRes.ok) {
+                      throw new Error("Unexpected web/auth status: " + rootRes.status + " / " + authRes.status);
+                    }
+                    console.log("Docker smoke passed:", JSON.stringify({ health: h, ready: r }));
+                    process.exit(0);
+                  }
+                } catch {}
+                await new Promise((res) => setTimeout(res, 500));
+              }
+              console.error("Docker container failed readiness smoke");
+              process.exit(1);
+            })();
+          '
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker logs jxc-ci-smoke
+
+      - name: Cleanup container
+        if: always()
+        run: docker rm -f jxc-ci-smoke >/dev/null 2>&1 || true

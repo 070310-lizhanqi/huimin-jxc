@@ -52,19 +52,23 @@ const ProductPage = {
     onMounted(load);
     /** A-安3：商品批量导入仅管理员可用（后端 /product/import 同批加 requireAdmin 守卫） */
     const isAdmin = computed(() => auth.user?.role === 'admin');
+    const showCost = computed(() => canSeeCost());
     /** B-前6：CRUD 骨架走 useCrudEditor；特殊校验（四价与安全库存禁负）留在本页 validate */
     const crud = useCrudEditor({
       validate(f) {
         if (!String(f.name || '').trim()) return '请输入商品名称';
         // 四价与安全库存禁止负数：toCents 不再静默归零，必须显式拦截
-        for (const k of ['salePrice', 'retailPrice', 'wholePrice', 'purchasePrice', 'lowQty']) {
+        const priceKeys = showCost.value
+          ? ['salePrice', 'retailPrice', 'wholePrice', 'purchasePrice', 'lowQty']
+          : ['salePrice', 'retailPrice', 'wholePrice', 'lowQty'];
+        for (const k of priceKeys) {
           const n = Number(f[k]);
           if (!Number.isFinite(n) || n < 0) return '价格 / 安全库存不能为负数';
         }
         return null;
       },
       buildBody(f) {
-        return {
+        const body = {
           teamId: store.teamId,
           name: f.name,
           barcode: f.barcode,
@@ -74,10 +78,11 @@ const ProductPage = {
           salePrice: toCents(f.salePrice) || 0,
           retailPrice: toCents(f.retailPrice) || 0,
           wholePrice: toCents(f.wholePrice) || 0,
-          purchasePrice: toCents(f.purchasePrice) || 0,
           lowQty: Number(f.lowQty) || 0,
           remark: f.remark,
         };
+        if (showCost.value) body.purchasePrice = toCents(f.purchasePrice) || 0;
+        return body;
       },
       url: (id) => (id ? `/product/${id}` : '/product'),
       confirmDelete: (p) => `删除商品「${p.name}」？被单据引用或仍有库存的商品将被拒绝。`,
@@ -259,7 +264,9 @@ const ProductPage = {
           rowsAll.map((p) =>
             moneyRow(
               { ...p, catName: catLabel(p.catId) },
-              ['purchasePrice', 'salePrice', 'retailPrice', 'wholePrice'],
+              showCost.value
+                ? ['purchasePrice', 'salePrice', 'retailPrice', 'wholePrice']
+                : ['salePrice', 'retailPrice', 'wholePrice'],
               false,
             ),
           ),
@@ -269,7 +276,7 @@ const ProductPage = {
             { key: 'spec', label: '规格' },
             { key: 'barcode', label: '条码' },
             { key: 'unit', label: '单位' },
-            { key: 'purchasePrice', label: '进价(元)' },
+            ...(showCost.value ? [{ key: 'purchasePrice', label: '进价(元)' }] : []),
             { key: 'salePrice', label: '售价(元)' },
             { key: 'retailPrice', label: '零售价(元)' },
             { key: 'wholePrice', label: '批发价(元)' },
@@ -315,6 +322,7 @@ const ProductPage = {
       IMP_PREVIEW_MAX,
       downloadImpTemplate,
       isAdmin,
+      showCost,
       page,
       rows,
       total,
@@ -340,18 +348,18 @@ const ProductPage = {
         <span class="fb-gap"></span>
         <span class="muted">共 {{ total }} 条</span>
       </div>
-      <sk-table v-if="loading && !list.length" :rows="8" :cols="12"/>
+      <sk-table v-if="loading && !list.length" :rows="8" :cols="showCost ? 12 : 11"/>
       <table class="tbl" v-else>
-        <thead><tr><th>名称</th><th>规格</th><th>分类</th><th>条码</th><th>单位</th><th class="r">进价</th><th class="r">售价</th><th class="r">批发价</th><th class="r">零售价</th><th class="r">安全库存</th><th>备注</th><th style="width:130px">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>规格</th><th>分类</th><th>条码</th><th>单位</th><th v-if="showCost" class="r">进价</th><th class="r">售价</th><th class="r">批发价</th><th class="r">零售价</th><th class="r">安全库存</th><th>备注</th><th style="width:130px">操作</th></tr></thead>
         <tbody>
-          <tr v-if="!list.length"><td colspan="12"><div class="empty">暂无商品</div></td></tr>
+          <tr v-if="!list.length"><td :colspan="showCost ? 12 : 11"><div class="empty">暂无商品</div></td></tr>
           <tr v-for="p in list" :key="p.id">
             <td style="font-weight:500">{{ p.name }}</td>
             <td>{{ p.spec || '—' }}</td>
             <td>{{ catLabel(p.catId) || '—' }}</td>
             <td class="muted">{{ p.barcode || '—' }}</td>
             <td>{{ p.unit }}</td>
-            <td class="r money">{{ fmtMoney(p.purchasePrice) }}</td>
+            <td v-if="showCost" class="r money">{{ fmtMoney(p.purchasePrice) }}</td>
             <td class="r money">{{ fmtMoney(p.salePrice) }}</td>
             <td class="r money">{{ fmtMoney(p.wholePrice) }}</td>
             <td class="r money">{{ fmtMoney(p.retailPrice) }}</td>
@@ -394,7 +402,7 @@ const ProductPage = {
               <el-option v-for="u in unitOpts" :key="u" :label="u" :value="u"/>
             </el-select>
           </div>
-          <div class="fitem"><label>进价(元)</label><input type="number" step="0.01" min="0" v-model.number="editor.form.purchasePrice"/></div>
+          <div class="fitem" v-if="showCost"><label>进价(元)</label><input type="number" step="0.01" min="0" v-model.number="editor.form.purchasePrice"/></div>
           <div class="fitem"><label>售价(元)</label><input type="number" step="0.01" min="0" v-model.number="editor.form.salePrice"/></div>
           <div class="fitem"><label>零售价(元)</label><input type="number" step="0.01" min="0" v-model.number="editor.form.retailPrice"/></div>
         <div class="fitem"><label>批发价(元)</label><input type="number" step="0.01" min="0" v-model.number="editor.form.wholePrice" placeholder="客户等级=批发时使用"/></div>

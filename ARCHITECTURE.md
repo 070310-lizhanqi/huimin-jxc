@@ -84,7 +84,8 @@
 
 - **密码与口令**：使用 `node:crypto.scrypt`（随机盐 + 定长比较 `timingSafeEqual`）；新用户及改密强制密码复杂度检查；登录与注册按 IP + 账号维度施行失败冷却限速。
 - **令牌与吊销**：HMAC-SHA256 签名载荷（`userId`、`teamId`、`role`、`ver`、`jti`、`exp`），通过 `HttpOnly; SameSite=Lax` Cookie (`oc_token`) 或显式 `Authorization: Bearer` 传递；注销持久化写入 `setting` 表（`teamId=0, key='auth.revoked'`）并重启恢复；改密递增 `ver` 使旧会话立即失效。
-- **团队隔离**：`requireAuth` 解析令牌后强制覆盖 `req.query.teamId` 与 `req.body.teamId`，一切 SQL 查询均带 `teamId = ?` 条件。
+- **团队隔离与员工成本隐藏**：`requireAuth` 解析令牌后强制覆盖 `req.query.teamId` 与 `req.body.teamId`，一切 SQL 查询均带 `teamId = ?` 条件；内置 `hideCostForClerk`（默认开启，管理员可通过 `POST /api/setting/permissions` 在「用户与权限」页动态开关）与 `shouldHideCost(db, req)`，在服务端对 `clerk` 脱敏商品进价、库存货值/成本单价、工作台毛利、商品毛利报表、库存预估成本及库龄金额，并在写入商品时剥离 `purchasePrice`。
+- **定时热备份**：服务端内置 `startAutoBackupScheduler`（受 `AUTO_BACKUP_ENABLED` 与 `AUTO_BACKUP_INTERVAL_HOURS` 控制），按周期调用 `VACUUM INTO` 生成 `backup-auto-*.db` 并自动执行 `BACKUP_KEEP_COUNT` 裁剪及 `backup.auto` 审计记录。
 - **CSRF 防护**：当请求使用 `oc_token` Cookie 鉴权、未携带 `Bearer` 且处于写方法（`POST`/`PUT`/`PATCH`/`DELETE`）时，`csrfOriginGuardMiddleware` 强制校验 `Origin` 必须匹配当前 Host 或 `ORANGE_ALLOW_HOSTS` 白名单。
 
 ### 3.3 SQLite WAL 在线热备份与 POSIX 锁保护

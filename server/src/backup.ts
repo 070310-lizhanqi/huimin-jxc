@@ -21,11 +21,33 @@ import { dataDir, createWindowLimiter } from './db';
 import { verifyPassword } from './auth';
 import { safeHandler as safe } from './safe-handler';
 import { getConfig } from './config/env';
-import { recordAuditFromRequest, extractClientIp } from './infra/audit-log';
+import { recordAudit, recordAuditFromRequest, extractClientIp } from './infra/audit-log';
 import { sendError } from './infra/errors';
 import { logger } from './infra/logger';
 
-const NAME_RE = /^backup-\d{8}-\d{6}(?:-[a-z0-9]{4})?\.db$/;
+const NAME_RE = /^backup-(?:auto-)?\d{8}-\d{6}(?:-[a-z0-9]{4})?\.db$/;
+
+export interface AutoBackupStatus {
+  enabled: boolean;
+  intervalHours: number;
+  lastRunAt: string | null;
+  lastFile: string | null;
+  lastError: string | null;
+  nextRunAt: string | null;
+}
+
+const autoBackupState: AutoBackupStatus = {
+  enabled: false,
+  intervalHours: 24,
+  lastRunAt: null,
+  lastFile: null,
+  lastError: null,
+  nextRunAt: null,
+};
+
+export function getAutoBackupStatus(): AutoBackupStatus {
+  return { ...autoBackupState };
+}
 
 function keepBackupsCount(): number {
   return getConfig().backupKeepCount;
@@ -301,6 +323,111 @@ function scheduleRestore(source: string, db: DatabaseSync): void {
   }, 400);
 }
 
+export function createBackupSnapshot(
+  db: DatabaseSync,
+  options: { auto?: boolean } = {},
+): { file: string; size: number; mtime: string; pruned: number } {
+  checkpoint(db);
+  const now = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+  // 文件名带 4 位随机后缀：同一秒连点两次备份不互相覆盖
+  const suffix = crypto.randomBytes(2).toString('hex');
+  const prefix = options.auto ? 'backup-auto-' : 'backup-';
+  const name = `${prefix}${stamp}-${suffix}.db`;
+  const dir = backupDir();
+  const full = path.join(dir, name);
+  // Use VACUUM INTO instead of fs.copyFileSync(dbFilePath()) to keep SQLite's POSIX fcntl
+  // locks intact while producing an atomic, compact standalone snapshot.
+  db.prepare('VACUUM INTO ?').run(full);
+  // 保留策略：新建后立即裁剪，避免目录无限增长（显式豁免刚创建的这份）
+  const removed = pruneBackups(dir, name);
+  if (removed.length) {
+    logger.info('Pruned expired backups', { removedCount: removed.length, keepCount: keepBackupsCount() });
+  }
+  const st = fs.statSync(full);
+  return { file: name, size: st.size, mtime: st.mtime.toISOString(), pruned: removed.length };
+}
+
+export interface AutoBackupSchedulerHandle {
+  stop(): void;
+  runOnce(): { file: string; size: number; mtime: string; pruned: number } | null;
+  getStatus(): AutoBackupStatus;
+}
+
+export function startAutoBackupScheduler(
+  db: DatabaseSync,
+  options: { enabled: boolean; intervalHours: number; intervalMs?: number },
+): AutoBackupSchedulerHandle {
+  const intervalMs = options.intervalMs ?? options.intervalHours * 3_600_000;
+  autoBackupState.enabled = options.enabled;
+  autoBackupState.intervalHours = options.intervalHours;
+  autoBackupState.lastRunAt = null;
+  autoBackupState.lastFile = null;
+  autoBackupState.lastError = null;
+  autoBackupState.nextRunAt = options.enabled ? new Date(Date.now() + intervalMs).toISOString() : null;
+
+  let stopped = !options.enabled;
+  let running = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  const runOnce = (): { file: string; size: number; mtime: string; pruned: number } | null => {
+    if (stopped || running) return null;
+    running = true;
+    try {
+      const snap = createBackupSnapshot(db, { auto: true });
+      autoBackupState.lastRunAt = new Date().toISOString();
+      autoBackupState.lastFile = snap.file;
+      autoBackupState.lastError = null;
+      autoBackupState.nextRunAt = stopped ? null : new Date(Date.now() + intervalMs).toISOString();
+      logger.info('Auto backup completed', { file: snap.file, size: snap.size, pruned: snap.pruned });
+      recordAudit(db, {
+        teamId: 0,
+        userId: null,
+        username: 'system',
+        action: 'backup.auto',
+        entityType: 'backup',
+        entityId: snap.file,
+        detail: { size: snap.size, pruned: snap.pruned },
+      });
+      return snap;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      autoBackupState.lastRunAt = new Date().toISOString();
+      autoBackupState.lastError = msg.slice(0, 200);
+      autoBackupState.nextRunAt = stopped ? null : new Date(Date.now() + intervalMs).toISOString();
+      logger.error('Auto backup failed', { err: e });
+      return null;
+    } finally {
+      running = false;
+    }
+  };
+
+  if (options.enabled) {
+    timer = setInterval(() => {
+      runOnce();
+    }, intervalMs);
+    timer.unref();
+    logger.info('Auto backup scheduler started', {
+      intervalHours: options.intervalHours,
+      nextRunAt: autoBackupState.nextRunAt,
+    });
+  }
+
+  return {
+    stop() {
+      stopped = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      autoBackupState.nextRunAt = null;
+    },
+    runOnce,
+    getStatus: getAutoBackupStatus,
+  };
+}
+
 export function mountBackup(router: Router, db: DatabaseSync): void {
   /** B-安4③：备份创建按团队限速（每分钟 100 次），防反复点备份耗磁盘/CPU。阈值调参（2026-11-21，总协调人）：
    *  全量回归 v027 用例一次连建 40 份备份并裁剪到 30，20 次/分钟会误伤合法批量操作；100 次留有余量，
@@ -324,11 +451,6 @@ export function mountBackup(router: Router, db: DatabaseSync): void {
     return true;
   };
 
-  const statOf = (file: string) => {
-    const st = fs.statSync(file);
-    return { size: st.size, mtime: st.mtime.toISOString() };
-  };
-
   /** 备份列表：文件名/大小/时间，服务端再按白名单过滤一遍 */
   router.get('/backup/list', (req, res) => {
     if (!requireAdmin(req, res)) return;
@@ -348,7 +470,7 @@ export function mountBackup(router: Router, db: DatabaseSync): void {
       // 按 mtime 倒序：同一秒内多份备份仅按文件名排序顺序不定，最新一份可能不在首位
       .sort((a, b) => b._ms - a._ms || (a.file < b.file ? 1 : -1))
       .map(({ _ms, ...rest }) => rest);
-    return res.json({ dir, rows });
+    return res.json({ dir, rows, autoBackup: getAutoBackupStatus() });
   });
 
   /** 立即备份 */
@@ -359,29 +481,14 @@ export function mountBackup(router: Router, db: DatabaseSync): void {
       return sendError(req, res, 429, '备份创建过于频繁，请稍后再试', 'RATE_LIMITED');
     }
     try {
-      checkpoint(db);
-      const now = new Date();
-      const p = (n: number) => String(n).padStart(2, '0');
-      const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
-      // 文件名带 4 位随机后缀：同一秒连点两次备份不互相覆盖
-      const suffix = crypto.randomBytes(2).toString('hex');
-      const name = `backup-${stamp}-${suffix}.db`;
-      const dir = backupDir();
-      // Use VACUUM INTO instead of fs.copyFileSync(dbFilePath()) to keep SQLite's POSIX fcntl
-      // locks intact while producing an atomic, compact standalone snapshot.
-      db.prepare('VACUUM INTO ?').run(path.join(dir, name));
-      // 保留策略：新建后立即裁剪，避免目录无限增长（显式豁免刚创建的这份）
-      const removed = pruneBackups(dir, name);
-      if (removed.length) {
-        logger.info('Pruned expired backups', { removedCount: removed.length, keepCount: keepBackupsCount() });
-      }
+      const snap = createBackupSnapshot(db, { auto: false });
       recordAuditFromRequest(db, req, {
         action: 'backup.create',
         entityType: 'backup',
-        entityId: name,
-        detail: { pruned: removed.length },
+        entityId: snap.file,
+        detail: { pruned: snap.pruned },
       });
-      return res.json({ ok: true, file: name, ...statOf(path.join(dir, name)), pruned: removed.length });
+      return res.json({ ok: true, ...snap });
     } catch (e) {
       // A-安4：不把 err.message 回吐给客户端，只写服务端日志
       logger.error('Failed to create backup', { err: e });

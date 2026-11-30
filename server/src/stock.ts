@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Request, Response, Router } from 'express';
 import { localDate } from './db';
 import { sendError } from './infra/errors';
+import { shouldHideCost } from './middleware/rbac';
 import { centsToYuan, csvCell, MAX_EXPORT_ROWS } from './shared/csv';
 import { HIST_AVG_COST_SQL } from './shared/money';
 
@@ -132,12 +133,18 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
       allArgs = onlyLow ? [...args, ...lowArgs] : args;
     }
 
+    const hideCost = shouldHideCost(db, req);
     if (!paged) {
       const list = db.prepare(`${baseSelect}${orderBy}`).all(...allArgs) as Array<Record<string, unknown>>;
-      if (groupProd) {
-        // 汇总行自带 isLow（导出/全量模式用，与分页口径一致）
-        for (const r of list)
+      for (const r of list) {
+        if (groupProd) {
+          // 汇总行自带 isLow（导出/全量模式用，与分页口径一致）
           r.isLow = (Number(r.lowQty) || 0) > 0 && (Number(r.qty) || 0) <= (Number(r.lowQty) || 0) ? 1 : 0;
+        }
+        if (hideCost) {
+          r.estUnitCost = null;
+          if ('value' in r) r.value = null;
+        }
       }
       return res.json(list);
     }
@@ -178,13 +185,17 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
         : lowSet.has(Number(r.productId))
           ? 1
           : 0;
+      if (hideCost) {
+        r.estUnitCost = null;
+        if ('value' in r) r.value = null;
+      }
     }
     return res.json({
       rows: pageRows,
       total: agg.total,
       page,
       rowsPerPage,
-      totals: { totalQty: agg.totalQty, totalValue: agg.totalValue, lowCount },
+      totals: { totalQty: agg.totalQty, totalValue: hideCost ? null : agg.totalValue, lowCount },
     });
   });
 
@@ -223,19 +234,22 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
          FROM stock WHERE teamId = ? AND qty > 0`,
       )
       .get(teamId) as { totalQty: number; skuCount: number };
+    const hideCost = shouldHideCost(db, req);
     // 库存成本：历史采购均价（估算）× 库存量，与报表 avgCost 同口径（B-数8）。
     // 注意不能 LEFT JOIN 全部入库流水——那会让每条库存行 × 每条流水相乘，货值虚增；
     // 也不能只看 direction='in'——销售退货(sret)的 unitCost 是售价，会污染货值
-    const stockValue = (
-      db
-        .prepare(
-          `SELECT COALESCE(SUM(s.qty * COALESCE(${HIST_AVG_COST_SQL},
-               (SELECT p.purchasePrice FROM product p WHERE p.id = s.productId), 0)), 0) AS v
-           FROM stock s
-           WHERE s.teamId = ? AND s.qty > 0`,
-        )
-        .get(teamId) as { v: number }
-    ).v;
+    const stockValue = hideCost
+      ? null
+      : (
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(s.qty * COALESCE(${HIST_AVG_COST_SQL},
+                   (SELECT p.purchasePrice FROM product p WHERE p.id = s.productId), 0)), 0) AS v
+               FROM stock s
+               WHERE s.teamId = ? AND s.qty > 0`,
+            )
+            .get(teamId) as { v: number }
+        ).v;
     const today = localDate();
     const todayIn = (
       db
@@ -358,9 +372,15 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
       args.push(to);
     }
     const where = conds.join(' AND ');
+    const hideCost = shouldHideCost(db, req);
     const paged = req.query.page !== undefined || req.query.rows !== undefined;
     if (!paged) {
-      const list = db.prepare(`SELECT * FROM stock_ledger WHERE ${where} ORDER BY id DESC LIMIT 200`).all(...args);
+      const list = db
+        .prepare(`SELECT * FROM stock_ledger WHERE ${where} ORDER BY id DESC LIMIT 200`)
+        .all(...args) as Array<Record<string, unknown>>;
+      if (hideCost) {
+        for (const r of list) r.unitCost = null;
+      }
       return res.json(list);
     }
     const rows = Math.min(Math.max(Number(req.query.rows) || 50, 1), 200);
@@ -368,7 +388,10 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
     const total = (db.prepare(`SELECT COUNT(*) AS c FROM stock_ledger WHERE ${where}`).get(...args) as { c: number }).c;
     const list = db
       .prepare(`SELECT * FROM stock_ledger WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
-      .all(...args, rows, (page - 1) * rows);
+      .all(...args, rows, (page - 1) * rows) as Array<Record<string, unknown>>;
+    if (hideCost) {
+      for (const r of list) r.unitCost = null;
+    }
     return res.json({ rows: list, total, page, rowsPerPage: rows });
   });
 
@@ -430,30 +453,37 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
       whName: string | null;
       billNo: string | null;
     }>;
+    const hideCost = shouldHideCost(db, req);
     const filename = `库存流水导出_${localDate().replace(/-/g, '')}.csv`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
     res.setHeader('X-Export-Total', String(total.c));
-    res.write(
-      '\ufeff' +
-        ['时间', '商品', '仓库', '批次', '方向', '数量', '成本单价(元)', '关联单据'].map(csvCell).join(',') +
-        '\r\n',
-    );
+    const headerCols = hideCost
+      ? ['时间', '商品', '仓库', '批次', '方向', '数量', '关联单据']
+      : ['时间', '商品', '仓库', '批次', '方向', '数量', '成本单价(元)', '关联单据'];
+    res.write('\ufeff' + headerCols.map(csvCell).join(',') + '\r\n');
     for (const r of rows) {
-      res.write(
-        [
-          r.createdAt,
-          r.prodName || '',
-          r.whName || '',
-          r.batchNo || '',
-          r.direction === 'in' ? '入库' : '出库',
-          r.qty,
-          centsToYuan(r.unitCost),
-          r.billNo || '#' + r.refDocId,
-        ]
-          .map(csvCell)
-          .join(',') + '\r\n',
-      );
+      const cols = hideCost
+        ? [
+            r.createdAt,
+            r.prodName || '',
+            r.whName || '',
+            r.batchNo || '',
+            r.direction === 'in' ? '入库' : '出库',
+            r.qty,
+            r.billNo || '#' + r.refDocId,
+          ]
+        : [
+            r.createdAt,
+            r.prodName || '',
+            r.whName || '',
+            r.batchNo || '',
+            r.direction === 'in' ? '入库' : '出库',
+            r.qty,
+            centsToYuan(r.unitCost),
+            r.billNo || '#' + r.refDocId,
+          ];
+      res.write(cols.map(csvCell).join(',') + '\r\n');
     }
     return res.end();
   });
@@ -464,19 +494,24 @@ export function mountStockQueries(router: Router, db: DatabaseSync): void {
     if (!Number.isInteger(teamId) || teamId <= 0) {
       return sendError(req, res, 400, 'teamId 不能为空', 'VALIDATION_ERROR');
     }
+    const hideCost = shouldHideCost(db, req);
     const sku = db
       .prepare(`SELECT COUNT(DISTINCT productId) AS c FROM stock WHERE teamId=? AND qty != 0`)
       .get(teamId) as { c: number };
     const total = db.prepare(`SELECT SUM(qty) AS q FROM stock WHERE teamId=? AND qty != 0`).get(teamId) as {
       q: number | null;
     };
-    const value = db
-      .prepare(
-        `SELECT SUM(s.qty * COALESCE(${HIST_AVG_COST_SQL},
-               (SELECT p.purchasePrice FROM product p WHERE p.id = s.productId), 0)) AS v
-         FROM stock s WHERE s.teamId=? AND s.qty != 0`,
-      )
-      .get(teamId) as { v: number | null };
-    return res.json({ skuCount: sku.c, totalQty: total.q ?? 0, stockValue: value.v ?? 0 });
+    const stockValue = hideCost
+      ? null
+      : ((
+          db
+            .prepare(
+              `SELECT SUM(s.qty * COALESCE(${HIST_AVG_COST_SQL},
+                     (SELECT p.purchasePrice FROM product p WHERE p.id = s.productId), 0)) AS v
+               FROM stock s WHERE s.teamId=? AND s.qty != 0`,
+            )
+            .get(teamId) as { v: number | null }
+        ).v ?? 0);
+    return res.json({ skuCount: sku.c, totalQty: total.q ?? 0, stockValue });
   });
 }

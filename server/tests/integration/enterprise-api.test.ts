@@ -1798,4 +1798,227 @@ describe('Phase 3 Integration Tests: Security, Validation, Concurrency, Idempote
       initConfig({ persistSecret: false });
     }
   });
+
+  it('hides purchasePrice, stock valuation, unitCost, and grossProfit from clerk by default and honors admin toggle', async () => {
+    const pTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jxc-cost-hide-'));
+    let pDb: ReturnType<typeof openDb> | null = null;
+    let pServer: http.Server | null = null;
+    try {
+      process.env.ORANGE_DATA_DIR = pTmp;
+      process.env.AUTO_BACKUP_ENABLED = '0';
+      resetConfigForTest();
+      const cfg = initConfig({ persistSecret: false });
+      pDb = openDb(cfg.dbPath);
+      migrate(pDb);
+      const app = createApp(pDb, cfg);
+      pServer = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const base = `http://127.0.0.1:${(pServer.address() as AddressInfo).port}/api`;
+
+      const regRes = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'costadmin', password: 'StrongCost!2026', teamName: '保密测试' }),
+      });
+      assert.equal(regRes.status, 200);
+      const regJson = (await regRes.json()) as { token: string; user: { teamId: number } };
+      const adminHdr = { Authorization: `Bearer ${regJson.token}`, 'content-type': 'application/json' };
+      const teamId = regJson.user.teamId;
+
+      const addClerk = await fetch(`${base}/auth/users`, {
+        method: 'POST',
+        headers: adminHdr,
+        body: JSON.stringify({ username: 'costclerk', password: 'StrongClerk!2026', role: 'clerk' }),
+      });
+      assert.equal(addClerk.status, 200);
+      const clerkLogin = await fetch(`${base}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'costclerk', password: 'StrongClerk!2026' }),
+      });
+      assert.equal(clerkLogin.status, 200);
+      const clerkJson = (await clerkLogin.json()) as { token: string };
+      const clerkHdr = { Authorization: `Bearer ${clerkJson.token}`, 'content-type': 'application/json' };
+
+      const wh = (await (
+        await fetch(`${base}/warehouse`, {
+          method: 'POST',
+          headers: adminHdr,
+          body: JSON.stringify({ teamId, name: '保密仓' }),
+        })
+      ).json()) as { id: number };
+      const prod = (await (
+        await fetch(`${base}/product`, {
+          method: 'POST',
+          headers: adminHdr,
+          body: JSON.stringify({ teamId, name: '加密商品', purchasePrice: 4500, salePrice: 8000 }),
+        })
+      ).json()) as { id: number; purchasePrice: number };
+      assert.equal(prod.purchasePrice, 4500);
+
+      const d = new Date();
+      const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const monthStart = `${today.slice(0, 7)}-01`;
+
+      const inDoc = (await (
+        await fetch(`${base}/doc/create`, {
+          method: 'POST',
+          headers: adminHdr,
+          body: JSON.stringify({
+            type: 'stockin',
+            warehouseId: wh.id,
+            date: today,
+            items: [{ productId: prod.id, qty: 10, price: 4500 }],
+          }),
+        })
+      ).json()) as { id: number };
+      await fetch(`${base}/doc/audit`, { method: 'POST', headers: adminHdr, body: JSON.stringify({ id: inDoc.id }) });
+
+      const outDoc = (await (
+        await fetch(`${base}/doc/create`, {
+          method: 'POST',
+          headers: adminHdr,
+          body: JSON.stringify({
+            type: 'stockout',
+            warehouseId: wh.id,
+            date: today,
+            items: [{ productId: prod.id, qty: 2, price: 8000 }],
+          }),
+        })
+      ).json()) as { id: number };
+      await fetch(`${base}/doc/audit`, { method: 'POST', headers: adminHdr, body: JSON.stringify({ id: outDoc.id }) });
+
+      // 1. Default hideCostForClerk=true hides all cost/profit fields from clerk
+      const clerkProdList = (await (await fetch(`${base}/product`, { headers: clerkHdr })).json()) as Array<{
+        id: number;
+        purchasePrice: number | null;
+      }>;
+      assert.equal(clerkProdList.find((p) => p.id === prod.id)?.purchasePrice, null);
+
+      const clerkDashStats = (await (await fetch(`${base}/stats/dashboard`, { headers: clerkHdr })).json()) as {
+        stockValue: number | null;
+      };
+      assert.equal(clerkDashStats.stockValue, null);
+
+      const clerkSummary = (await (await fetch(`${base}/stock/summary`, { headers: clerkHdr })).json()) as {
+        stockValue: number | null;
+      };
+      assert.equal(clerkSummary.stockValue, null);
+
+      const clerkStockPaged = (await (
+        await fetch(`${base}/stock/list?page=1&rows=20&group=prod`, { headers: clerkHdr })
+      ).json()) as {
+        rows: Array<{ estUnitCost: number | null; value: number | null }>;
+        totals: { totalValue: number | null };
+      };
+      assert.equal(clerkStockPaged.rows[0].estUnitCost, null);
+      assert.equal(clerkStockPaged.rows[0].value, null);
+      assert.equal(clerkStockPaged.totals.totalValue, null);
+
+      const clerkLedger = (await (await fetch(`${base}/stock/ledger`, { headers: clerkHdr })).json()) as Array<{
+        unitCost: number | null;
+      }>;
+      assert.equal(clerkLedger[0].unitCost, null);
+
+      const clerkLedgerCsv = await (await fetch(`${base}/stock/ledger/export`, { headers: clerkHdr })).text();
+      assert.equal(clerkLedgerCsv.includes('成本单价'), false);
+
+      const clerkSalesSummary = (await (
+        await fetch(`${base}/stats/sales-summary?range=month`, { headers: clerkHdr })
+      ).json()) as { grossProfit: number | null };
+      assert.equal(clerkSalesSummary.grossProfit, null);
+
+      const clerkProdReport = (await (
+        await fetch(`${base}/report/product?from=${monthStart}&to=${today}`, { headers: clerkHdr })
+      ).json()) as {
+        rows: Array<{
+          purchasePrice: number | null;
+          avgCost: number | null;
+          estCost: number | null;
+          estProfit: number | null;
+          netAmount: number;
+        }>;
+      };
+      assert.equal(clerkProdReport.rows[0].netAmount, 16000);
+      assert.equal(clerkProdReport.rows[0].purchasePrice, null);
+      assert.equal(clerkProdReport.rows[0].avgCost, null);
+      assert.equal(clerkProdReport.rows[0].estCost, null);
+      assert.equal(clerkProdReport.rows[0].estProfit, null);
+
+      const clerkForecast = (await (
+        await fetch(`${base}/report/stock-forecast?days=30`, { headers: clerkHdr })
+      ).json()) as { rows: Array<{ unitCost: number | null; amount: number | null }> };
+      assert.equal(clerkForecast.rows[0].unitCost, null);
+      assert.equal(clerkForecast.rows[0].amount, null);
+
+      const clerkAging = (await (await fetch(`${base}/report/stock-aging`, { headers: clerkHdr })).json()) as {
+        totals: { total: number | null; d30: number | null; qty: number };
+        items: Array<{ amount: number | null }>;
+      };
+      assert.equal(clerkAging.totals.total, null);
+      assert.equal(clerkAging.totals.d30, null);
+      assert.equal(clerkAging.totals.qty, 8);
+      assert.equal(clerkAging.items[0].amount, null);
+
+      // 2. Clerk updating product cannot overwrite purchasePrice
+      const clerkPut = await fetch(`${base}/product/${prod.id}`, {
+        method: 'PUT',
+        headers: clerkHdr,
+        body: JSON.stringify({ name: '加密商品改名', purchasePrice: 1 }),
+      });
+      assert.equal(clerkPut.status, 200);
+      const clerkPutJson = (await clerkPut.json()) as { name: string; purchasePrice: number | null };
+      assert.equal(clerkPutJson.name, '加密商品改名');
+      assert.equal(clerkPutJson.purchasePrice, null);
+
+      const adminProdList = (await (await fetch(`${base}/product`, { headers: adminHdr })).json()) as Array<{
+        id: number;
+        purchasePrice: number;
+      }>;
+      assert.equal(adminProdList.find((p) => p.id === prod.id)?.purchasePrice, 4500);
+
+      // 3. Clerk cannot modify permissions; admin can toggle off and on
+      const clerkPermRes = await fetch(`${base}/setting/permissions`, {
+        method: 'POST',
+        headers: clerkHdr,
+        body: JSON.stringify({ hideCostForClerk: false }),
+      });
+      assert.equal(clerkPermRes.status, 403);
+
+      const toggleOff = await fetch(`${base}/setting/permissions`, {
+        method: 'POST',
+        headers: adminHdr,
+        body: JSON.stringify({ hideCostForClerk: false }),
+      });
+      assert.equal(toggleOff.status, 200);
+      const clerkProdAfterOff = (await (await fetch(`${base}/product`, { headers: clerkHdr })).json()) as Array<{
+        id: number;
+        purchasePrice: number | null;
+      }>;
+      assert.equal(clerkProdAfterOff.find((p) => p.id === prod.id)?.purchasePrice, 4500);
+
+      const toggleOn = await fetch(`${base}/setting/permissions`, {
+        method: 'POST',
+        headers: adminHdr,
+        body: JSON.stringify({ hideCostForClerk: true }),
+      });
+      assert.equal(toggleOn.status, 200);
+
+      // 4. Backup list exposes autoBackup metadata
+      const bakRes = await fetch(`${base}/backup/list`, { headers: adminHdr });
+      assert.equal(bakRes.status, 200);
+      const bakJson = (await bakRes.json()) as { autoBackup?: { enabled: boolean; intervalHours: number } };
+      assert.ok(bakJson.autoBackup);
+      assert.equal(typeof bakJson.autoBackup.enabled, 'boolean');
+    } finally {
+      if (pServer) await new Promise<void>((resolve) => pServer!.close(() => resolve()));
+      if (pDb) pDb.close();
+      fs.rmSync(pTmp, { recursive: true, force: true });
+      process.env.ORANGE_DATA_DIR = tmpDir;
+      delete process.env.AUTO_BACKUP_ENABLED;
+      resetConfigForTest();
+      initConfig({ persistSecret: false });
+    }
+  });
 });

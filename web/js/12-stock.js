@@ -199,6 +199,7 @@ const StockPage = {
       else if (sortKey.value === 'qtyDesc') rows.sort((a, b) => b.qty - a.qty);
       return rows;
     });
+    const showCost = computed(() => canSeeCost());
     /** B-前2：分页模式下货值合计取服务端 totals.totalValue（全量口径） */
     const totalValue = computed(() =>
       totals.value ? totals.value.totalValue : summary.value.reduce((s, r) => s + r.value, 0),
@@ -271,7 +272,9 @@ const StockPage = {
               rows: s.rows,
               qty: s.qty,
               lowQty: s.lowQty ?? '',
-              value: ((s.value ?? Math.round((s.qty || 0) * (s.estUnitCost || 0))) / 100).toFixed(2),
+              ...(showCost.value
+                ? { value: ((s.value ?? Math.round((s.qty || 0) * (s.estUnitCost || 0))) / 100).toFixed(2) }
+                : {}),
             })),
             [
               { key: 'prodName', label: '商品' },
@@ -281,7 +284,7 @@ const StockPage = {
               { key: 'rows', label: '库存行数' },
               { key: 'qty', label: '合计数量' },
               { key: 'lowQty', label: '安全库存' },
-              { key: 'value', label: '库存货值(元)' },
+              ...(showCost.value ? [{ key: 'value', label: '库存货值(元)' }] : []),
             ],
           );
           return;
@@ -343,6 +346,7 @@ const StockPage = {
       drillKw,
       onlyLow,
       totalValue,
+      showCost,
       fmtMoney,
       page,
       rows,
@@ -374,7 +378,7 @@ const StockPage = {
           <input type="checkbox" v-model="ifShowZero" @change="search"/>显示零库存</label>
         <span class="fb-gap"></span>
         <span class="muted">库存总量 <b style="color:var(--text)">{{ totalQty }}</b> ·
-          货值约 <b style="color:var(--text)">{{ fmtMoney(totalValue) }}</b> 元 ·
+          <template v-if="showCost">货值约 <b style="color:var(--text)">{{ fmtMoney(totalValue) }}</b> 元 ·</template>
           {{ view === 'prod' ? total + ' 个商品' : total + ' 条记录' }}<template v-if="lowCount"> ·
           <a href="javascript:;" class="lnk" :style="onlyLow ? 'color:#b88230;font-weight:600' : ''" @click="onlyLow = !onlyLow"
              :title="onlyLow ? '点击取消低库存筛选' : '只看低于安全库存的商品'">{{ onlyLow ? '✓ ' : '' }}{{ lowCount }} 项低库存</a></template></span>
@@ -385,10 +389,10 @@ const StockPage = {
           <thead><tr>
             <th>商品</th><th>规格</th><th>单位</th><th>所在仓库</th><th class="r">库存行数</th>
             <th class="r">合计数量<span class="th-sort" :class="{ on: sortKey !== 'default' }" @click="toggleSort()"
-              :title="sortKey === 'qtyAsc' ? '当前：数量从少到多（缺货排最前），再点切降序' : sortKey === 'qtyDesc' ? '当前：数量从多到少，再点恢复默认' : '点击按数量升序（缺货排最前）'">{{ sortKey === 'qtyDesc' ? '↓' : sortKey === 'qtyAsc' ? '↑' : '⇅' }}</span></th><th class="r">安全库存</th><th class="r">库存货值</th><th></th>
+              :title="sortKey === 'qtyAsc' ? '当前：数量从少到多（缺货排最前），再点切降序' : sortKey === 'qtyDesc' ? '当前：数量从多到少，再点恢复默认' : '点击按数量升序（缺货排最前）'">{{ sortKey === 'qtyDesc' ? '↓' : sortKey === 'qtyAsc' ? '↑' : '⇅' }}</span></th><th class="r">安全库存</th><th v-if="showCost" class="r">库存货值</th><th></th>
           </tr></thead>
           <tbody>
-            <tr v-if="!sortedSummary.length"><td colspan="9">
+            <tr v-if="!sortedSummary.length"><td :colspan="showCost ? 9 : 8">
               <div class="empty">{{ onlyLow && lowCount ? '' : '暂无库存数据' }}<template v-if="onlyLow && summary.length"><a href="javascript:;" class="lnk" @click="onlyLow = false">无低库存商品，清除筛选</a></template></div>
             </td></tr>
             <tr v-for="s in sortedSummary" :key="s.productId">
@@ -403,7 +407,7 @@ const StockPage = {
               </td>
               <td class="r" :style="{ color: s.qty < 0 ? '#f56c6c' : '', fontWeight: 600 }">{{ s.qty }}</td>
               <td class="r muted">{{ lowQtyMap[s.productId] ?? '—' }}</td>
-              <td class="r muted" :class="{ money: !!s.value }">{{ s.value ? fmtMoney(s.value) : '—' }}</td>
+              <td v-if="showCost" class="r muted" :class="{ money: !!s.value }">{{ s.value ? fmtMoney(s.value) : '—' }}</td>
               <td style="width:78px">
                 <span v-if="isLowSum(s)" class="tag" style="background:#fdf6ec;color:#b88230">低库存</span>
               </td>

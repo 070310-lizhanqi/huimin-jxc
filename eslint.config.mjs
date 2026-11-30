@@ -150,6 +150,7 @@ export default tseslint.config(
         loadEcharts: 'readonly',
         refreshBase: 'readonly',
         fetchDashboardStats: 'readonly',
+        canSeeCost: 'readonly',
         byId: 'readonly',
         specOf: 'readonly',
         unitOf: 'readonly',

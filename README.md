@@ -67,6 +67,8 @@
 | `LOG_LEVEL` | `info` | 日志输出级别：`debug` \| `info` \| `warn` \| `error` |
 | `LOG_FORMAT` | `pretty`（`production` 下默认 `json`） | 日志格式：`pretty` \| `json` |
 | `BACKUP_KEEP_COUNT` | `30` | 自动保留最新备份份数（1–365 整数） |
+| `AUTO_BACKUP_ENABLED` | `1`（`test` 下 `0`） | 是否启用内置定时自动备份（`1`/`0`/`true`/`false`） |
+| `AUTO_BACKUP_INTERVAL_HOURS` | `24` | 内置定时自动备份周期小时数（1–168 整数） |
 
 生成强随机 `ORANGE_JWT_SECRET`：
 

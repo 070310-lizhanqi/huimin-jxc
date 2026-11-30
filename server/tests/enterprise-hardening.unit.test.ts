@@ -8,7 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { initConfig, resetConfigForTest, resolveStoragePaths, validateConfig } from '../src/config/env';
+import { startAutoBackupScheduler } from '../src/backup';
+import { ConfigError, initConfig, resetConfigForTest, resolveStoragePaths, validateConfig } from '../src/config/env';
 import { checkField, mountCrud } from '../src/crud';
 import { getSchemaVersion, listAppliedMigrations, migrate, openDb } from '../src/db';
 import { BusyError, expressErrorMiddleware } from '../src/infra/errors';
@@ -492,6 +493,70 @@ describe('Phase 3 Unit Tests: Money, Validation, Transactions, Migrations, Produ
       } finally {
         db2.close();
         db1.close();
+      }
+    });
+
+    it('validates AUTO_BACKUP_* config and executes auto-backup snapshots with pruning and audit', async () => {
+      const tmp = mkTmp('jxc-autobak-');
+      const secret = crypto.randomBytes(32).toString('hex');
+      const devCfg = validateConfig(
+        { NODE_ENV: 'development', ORANGE_DATA_DIR: tmp, ORANGE_JWT_SECRET: secret },
+        { persistSecret: false },
+      );
+      assert.equal(devCfg.autoBackupEnabled, true);
+      assert.equal(devCfg.autoBackupIntervalHours, 24);
+
+      const testCfg = validateConfig(
+        { NODE_ENV: 'test', ORANGE_DATA_DIR: tmp, ORANGE_JWT_SECRET: secret },
+        { persistSecret: false },
+      );
+      assert.equal(testCfg.autoBackupEnabled, false);
+
+      assert.throws(
+        () =>
+          validateConfig(
+            {
+              NODE_ENV: 'test',
+              ORANGE_DATA_DIR: tmp,
+              ORANGE_JWT_SECRET: secret,
+              AUTO_BACKUP_INTERVAL_HOURS: '200',
+            },
+            { persistSecret: false },
+          ),
+        ConfigError,
+      );
+
+      process.env.ORANGE_ENV_FILE = '';
+      process.env.ORANGE_DATA_DIR = tmp;
+      process.env.ORANGE_JWT_SECRET = secret;
+      process.env.BACKUP_KEEP_COUNT = '2';
+      resetConfigForTest();
+      initConfig({ persistSecret: false });
+
+      const db = openDb(path.join(tmp, 'huimin-clone.db'));
+      migrate(db);
+      const sched = startAutoBackupScheduler(db, { enabled: true, intervalHours: 1, intervalMs: 50 });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        const status = sched.getStatus();
+        assert.equal(status.enabled, true);
+        assert.equal(status.lastError, null);
+        assert.ok(status.lastFile && /^backup-auto-/.test(status.lastFile));
+        assert.ok(status.lastRunAt);
+
+        // Run one explicit snapshot and ensure pruning keeps <= 2 files
+        sched.runOnce();
+        const files = fs.readdirSync(path.join(tmp, 'backups')).filter((f) => f.startsWith('backup-auto-'));
+        assert.ok(files.length >= 1 && files.length <= 2);
+
+        const auditRow = db
+          .prepare("SELECT action, entityId FROM audit_log WHERE action = 'backup.auto' ORDER BY id DESC LIMIT 1")
+          .get() as { action: string; entityId: string } | undefined;
+        assert.ok(auditRow);
+        assert.equal(auditRow.action, 'backup.auto');
+      } finally {
+        sched.stop();
+        db.close();
       }
     });
   });
