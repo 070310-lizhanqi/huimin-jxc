@@ -438,78 +438,38 @@ const REGISTER_KEY = 'global.register';
 const OWNER_TEAM = 1;
 
 /**
- * B-安14：邀请码哈希化。旧格式明文存 `{ enabled, inviteCode }`，备份外泄即
- * 等于注册权限外泄；新格式只存 scrypt 哈希 `{ enabled, inviteCodeHash }`，
- * 校验用 verifyPassword。`inviteCode` 字段仅在读到存量明文行时出现（待迁移）。
+ * 全局注册开关配置：默认开放自助注册，且无需管理员邀请码；
+ * 系统所有者（首个账套管理员）仍可在设置中随时关闭或重新开启。
  */
 interface RegisterConf {
   enabled: boolean;
-  inviteCodeHash: string;
-  /** 存量明文邀请码（旧格式行才有）；读到后由 loadRegisterConfMigrated 转哈希 */
-  inviteCode: string;
 }
 
 function loadRegisterConf(db: DatabaseSync): RegisterConf {
   const row = db.prepare(`SELECT value FROM setting WHERE teamId = ? AND key = ?`).get(GLOBAL_TEAM, REGISTER_KEY) as
     { value: string } | undefined;
-  if (!row) return { enabled: false, inviteCodeHash: '', inviteCode: '' };
+  if (!row) return { enabled: true };
   try {
     const parsed: unknown = JSON.parse(row.value);
     if (parsed && typeof parsed === 'object') {
       const p = parsed as Record<string, unknown>;
-      return {
-        enabled: p.enabled === true,
-        inviteCodeHash: typeof p.inviteCodeHash === 'string' ? p.inviteCodeHash : '',
-        inviteCode: typeof p.inviteCode === 'string' ? p.inviteCode : '',
-      };
+      if (typeof p.enabled === 'boolean') {
+        return { enabled: p.enabled };
+      }
+      return { enabled: true };
     }
   } catch {
     /* 脏数据回落 */
   }
-  return { enabled: false, inviteCodeHash: '', inviteCode: '' };
+  return { enabled: true };
 }
 
-/** 写注册配置（只存哈希，永不写明文） */
-function saveRegisterConf(db: DatabaseSync, conf: { enabled: boolean; inviteCodeHash: string }): void {
+/** 写注册开关配置 */
+function saveRegisterConf(db: DatabaseSync, conf: RegisterConf): void {
   db.prepare(
     `INSERT INTO setting (teamId, key, value) VALUES (?, ?, ?)
      ON CONFLICT(teamId, key) DO UPDATE SET value = excluded.value`,
-  ).run(GLOBAL_TEAM, REGISTER_KEY, JSON.stringify({ enabled: conf.enabled, inviteCodeHash: conf.inviteCodeHash }));
-}
-
-/**
- * 读注册配置并做存量迁移：读到旧格式明文邀请码时，首次读取即转存为哈希
- * （B-安14 选定的迁移方式；此后库里不再有明文邀请码）。
- * 迁移写失败时不影响本次读取——调用方仍可用内存里的明文做一次性校验，
- * 下次读取再试迁移。
- */
-async function loadRegisterConfMigrated(db: DatabaseSync): Promise<RegisterConf> {
-  const conf = loadRegisterConf(db);
-  if (conf.inviteCode && !conf.inviteCodeHash) {
-    try {
-      const hash = await hashPassword(conf.inviteCode);
-      saveRegisterConf(db, { enabled: conf.enabled, inviteCodeHash: hash });
-      return { enabled: conf.enabled, inviteCodeHash: hash, inviteCode: '' };
-    } catch (e) {
-      logger.warn('Failed to migrate invite code to hash; falling back to constant-time verification', { err: e });
-    }
-  }
-  return conf;
-}
-
-/** 校验邀请码：有哈希时走 verifyPassword；仅当哈希缺失且内存里是存量明文时才走定长比较 */
-async function verifyInviteCode(invite: string, conf: RegisterConf): Promise<boolean> {
-  if (!invite) return false;
-  if (conf.inviteCodeHash) return verifyPassword(invite, conf.inviteCodeHash);
-  if (conf.inviteCode) return safeEqual(invite, conf.inviteCode);
-  return false;
-}
-
-/** 定长比较，避免时序侧信道 */
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a, 'utf8');
-  const bb = Buffer.from(b, 'utf8');
-  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+  ).run(GLOBAL_TEAM, REGISTER_KEY, JSON.stringify({ enabled: conf.enabled }));
 }
 
 /**
@@ -663,7 +623,7 @@ export function mountAuth(router: Router, db: DatabaseSync): void {
     (globalThis as Record<string, unknown>).__revokedPruneTimer = timer;
   }
 
-  /** 注册：首个账号自动建团队；已有团队时按全局注册开关走邀请码建「独立新账套」 */
+  /** 注册：首个账号自动建团队；已有团队时按全局注册开关开放自助建「独立新账套」（无需邀请码） */
   router.post(
     '/auth/register',
     safeHandler(async (req, res) => {
@@ -694,21 +654,9 @@ export function mountAuth(router: Router, db: DatabaseSync): void {
        * B-安2 + B-安3：注册原子化 + 首注册竞态。
        */
       const teamCountOut = (db.prepare('SELECT COUNT(*) AS c FROM team').get() as { c: number }).c;
-      // 邀请码配置：事务外读一次（存量明文顺带转哈希，见 B-安14）
-      const confOut = await loadRegisterConfMigrated(db);
-      const invite = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
-      let inviteVerified = false;
-      if (teamCountOut > 0) {
-        // 已有账套 → 开放注册默认关闭；开启后凭邀请码创建「独立新账套」（各用各的账套）
-        if (!confOut.enabled) {
-          return fail(400, '注册未开放，请联系已有账套的管理员开启');
-        }
-        if (!(await verifyInviteCode(invite, confOut))) {
-          return fail(400, '邀请码不正确');
-        }
-        inviteVerified = true;
-      } else if (invite && confOut.enabled && confOut.inviteCodeHash) {
-        inviteVerified = await verifyPassword(invite, confOut.inviteCodeHash);
+      const confOut = loadRegisterConf(db);
+      if (teamCountOut > 0 && !confOut.enabled) {
+        return fail(400, '注册未开放，请联系已有账套的管理员开启');
       }
 
       // 先在事务外算好密码哈希，再在事务内只做纯 SQL 插入
@@ -747,9 +695,6 @@ export function mountAuth(router: Router, db: DatabaseSync): void {
           const confIn = loadRegisterConf(db);
           if (!confIn.enabled) {
             txFail(400, '注册未开放，请联系已有账套的管理员开启');
-          }
-          if (!inviteVerified) {
-            txFail(400, '邀请码不正确');
           }
           const info = db
             .prepare('INSERT INTO team (name, startPeriod) VALUES (?, ?)')
@@ -903,11 +848,12 @@ export function mountAuth(router: Router, db: DatabaseSync): void {
     return res.json({ user: u, team });
   });
 
-  /** 首次部署探测：是否已有账号（前端据此决定显示注册还是登录） */
+  /** 首次部署探测：是否已有账号与注册开关状态（前端据此决定显示注册还是登录） */
   router.get('/auth/status', (_req, res) => {
     const teamCount = (db.prepare('SELECT COUNT(*) AS c FROM team').get() as { c: number }).c;
     const userCount = (db.prepare(`SELECT COUNT(*) AS c FROM "user"`).get() as { c: number }).c;
-    return res.json({ initialized: teamCount > 0 && userCount > 0, teamCount, userCount });
+    const registerEnabled = loadRegisterConf(db).enabled;
+    return res.json({ initialized: teamCount > 0 && userCount > 0, teamCount, userCount, registerEnabled });
   });
 
   /** 改密码（需登录） */
@@ -960,63 +906,35 @@ export function mountAuth(router: Router, db: DatabaseSync): void {
   router.get(
     '/auth/register-conf',
     requireAuth,
-    safeHandler(async (req, res) => {
+    safeHandler((req, res) => {
       const u = req.auth;
       if (!u) return sendError(req, res, 401, '未登录', 'UNAUTHORIZED');
       if (u.role !== 'admin' || u.teamId !== OWNER_TEAM) {
         return sendError(req, res, 403, '只有系统所有者（首个账套）的管理员可以管理注册配置', 'FORBIDDEN');
       }
-      const conf = await loadRegisterConfMigrated(db);
-      return res.json({ enabled: conf.enabled, hasInviteCode: !!conf.inviteCodeHash });
+      const conf = loadRegisterConf(db);
+      return res.json({ enabled: conf.enabled, hasInviteCode: false });
     }),
   );
 
   router.post(
     '/auth/register-conf',
     requireAuth,
-    safeHandler(async (req, res) => {
+    safeHandler((req, res) => {
       const u = req.auth;
       if (!u) return sendError(req, res, 401, '未登录', 'UNAUTHORIZED');
       if (u.role !== 'admin' || u.teamId !== OWNER_TEAM) {
         return sendError(req, res, 403, '只有系统所有者（首个账套）的管理员可以管理注册配置', 'FORBIDDEN');
       }
       const enabled = req.body?.enabled === true;
-      const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
-      const existing = await loadRegisterConfMigrated(db);
-      if (enabled) {
-        if (inviteCode) {
-          if (!/^[A-Za-z0-9-]{6,32}$/.test(inviteCode)) {
-            return sendError(req, res, 400, '开启注册必须设置 6-32 位邀请码（字母/数字/短横线）', 'VALIDATION_ERROR');
-          }
-          saveRegisterConf(db, { enabled: true, inviteCodeHash: await hashPassword(inviteCode) });
-          recordAuditFromRequest(db, req, {
-            action: 'auth.register_conf',
-            entityType: 'setting',
-            entityId: 'global.register',
-            detail: { enabled: true, inviteCodeUpdated: true },
-          });
-          return res.json({ ok: true, enabled: true, hasInviteCode: true });
-        }
-        if (!existing.inviteCodeHash) {
-          return sendError(req, res, 400, '开启注册必须设置 6-32 位邀请码（字母/数字/短横线）', 'VALIDATION_ERROR');
-        }
-        saveRegisterConf(db, { enabled: true, inviteCodeHash: existing.inviteCodeHash });
-        recordAuditFromRequest(db, req, {
-          action: 'auth.register_conf',
-          entityType: 'setting',
-          entityId: 'global.register',
-          detail: { enabled: true, inviteCodeUpdated: false },
-        });
-        return res.json({ ok: true, enabled: true, hasInviteCode: true });
-      }
-      saveRegisterConf(db, { enabled: false, inviteCodeHash: '' });
+      saveRegisterConf(db, { enabled });
       recordAuditFromRequest(db, req, {
         action: 'auth.register_conf',
         entityType: 'setting',
         entityId: 'global.register',
-        detail: { enabled: false },
+        detail: { enabled },
       });
-      return res.json({ ok: true, enabled: false, hasInviteCode: false });
+      return res.json({ ok: true, enabled, hasInviteCode: false });
     }),
   );
 

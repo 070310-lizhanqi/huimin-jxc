@@ -18,7 +18,7 @@
  *  §7 改密：响应 Set-Cookie 下发重签的新令牌；新 cookie 可用，旧 cookie 401。
  *     用独立新建的 clerk 用户做，避免动共享 admin 的密码。
  *  §8 注册：响应 Set-Cookie 下发令牌（前端注册后直接进系统，不再经 localStorage）。
- *     需临时开启注册（邀请码），finally 里关闭并直连库删掉新建账套。
+ *     默认开放自助注册（无需邀请码），finally 里直连库删掉新建账套。
  *
  * 清理：finally 里删本轮新建的用户与账套（按本轮唯一 tag / 新建 teamId），
  * 直连 SQLite；改前跑失败也不留脏数据。注意：登出会把吊销写进 setting 表
@@ -103,7 +103,6 @@ const CLEAN_TABLES = ['user', 'team', 'warehouse', 'account', 'cat'];
 let runTag = '';
 let tmpUserId = null;
 let regTeamId = null;
-let regConfOpened = false;
 function openTestDb() {
   if (!fs.existsSync(DB_PATH)) throw new Error('数据库文件不存在：' + DB_PATH + '（是否漏设 ORANGE_DATA_DIR？）');
   const db = new DatabaseSync(DB_PATH);
@@ -118,17 +117,7 @@ function countAll(db) {
   }
   return out;
 }
-async function cleanupAndVerify(before, adminToken) {
-  // 先走接口恢复注册开关（§8 临时开启过），再直连库删数据
-  if (regConfOpened && adminToken) {
-    try {
-      const r = await postJson('/api/auth/register-conf', { enabled: false }, bearerHeader(adminToken));
-      check('清理：注册开关已关回', r.status === 200, { status: r.status, body: r.json });
-      regConfOpened = false;
-    } catch (e) {
-      check('清理：注册开关已关回', false, String((e && e.message) || e));
-    }
-  }
+async function cleanupAndVerify(before) {
   let db = null;
   try {
     db = openTestDb();
@@ -292,30 +281,20 @@ async function mainBody() {
   }
 
   // ---------- §8 注册也下发 Set-Cookie ----------
-  // 临时开启注册（邀请码），注册一个新账套用户，finally 里关开关并删账套。
-  if (adminToken) {
-    const invite = `${tag}INV`;
-    const conf = await postJson('/api/auth/register-conf', { enabled: true, inviteCode: invite }, bearerHeader(adminToken));
-    check('§8 前置：临时开启注册', conf.status === 200 && conf.json && conf.json.enabled === true, { status: conf.status, body: conf.json });
-    if (conf.status === 200 && conf.json && conf.json.enabled === true) {
-      regConfOpened = true;
-      const regName = `${tag}r`;
-      const reg = await postJson('/api/auth/register', { username: regName, password: 'B3Reg!9Xq', teamName: `${tag}team`, inviteCode: invite });
-      check('§8 注册 200 且 body 有 token', reg.status === 200 && reg.json && typeof reg.json.token === 'string' && reg.json.token.length > 0, { status: reg.status, body: reg.json });
-      regTeamId = reg.json && reg.json.teamId;
-      const regSc = firstSetCookie(reg);
-      check('§8 注册响应 Set-Cookie 下发令牌', !!regSc && regSc.name === COOKIE_NAME && regSc.value.length > 0, reg.headers['set-cookie']);
-      if (regSc) {
-        const meReg = await getWith('/api/auth/me', cookieHeader(regSc.value));
-        check('§8 注册 cookie 可直接调 /auth/me', meReg.status === 200 && meReg.json && meReg.json.user && meReg.json.user.name === regName, { status: meReg.status, body: meReg.json });
-      } else {
-        check('§8 注册 cookie 可直接调 /auth/me', false, '注册未下发 Set-Cookie');
-      }
+  // 直接自助注册新账套（无需邀请码），finally 里直连库删掉新建账套。
+  {
+    const regName = `${tag}r`;
+    const reg = await postJson('/api/auth/register', { username: regName, password: 'B3Reg!9Xq', teamName: `${tag}team` });
+    check('§8 注册 200 且 body 有 token', reg.status === 200 && reg.json && typeof reg.json.token === 'string' && reg.json.token.length > 0, { status: reg.status, body: reg.json });
+    regTeamId = reg.json && reg.json.teamId;
+    const regSc = firstSetCookie(reg);
+    check('§8 注册响应 Set-Cookie 下发令牌', !!regSc && regSc.name === COOKIE_NAME && regSc.value.length > 0, reg.headers['set-cookie']);
+    if (regSc) {
+      const meReg = await getWith('/api/auth/me', cookieHeader(regSc.value));
+      check('§8 注册 cookie 可直接调 /auth/me', meReg.status === 200 && meReg.json && meReg.json.user && meReg.json.user.name === regName, { status: meReg.status, body: meReg.json });
     } else {
-      for (const n of ['§8 注册 200 且 body 有 token', '§8 注册响应 Set-Cookie 下发令牌', '§8 注册 cookie 可直接调 /auth/me']) check(n, false, '注册未开启');
+      check('§8 注册 cookie 可直接调 /auth/me', false, '注册未下发 Set-Cookie');
     }
-  } else {
-    for (const n of ['§8 前置：临时开启注册', '§8 注册 200 且 body 有 token', '§8 注册响应 Set-Cookie 下发令牌', '§8 注册 cookie 可直接调 /auth/me']) check(n, false, 'admin 未登录');
   }
 
   console.log(`[test-auth-cookie-batch3] 通过 ${pass} / ${pass + fail}，总耗时 ${Date.now() - t0}ms`);

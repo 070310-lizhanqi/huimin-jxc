@@ -292,10 +292,8 @@ const SettingsPage = {
       }
     }
 
-    /* ---- 开放注册（邀请码）管理 ---- */
-    /* B-安14：后端 GET 不再回显邀请码明文，只返回 enabled 与是否已设置。
-       前端只存「是否已设置」状态，输入框永远不回填原码；留空 = 保持原码不变。 */
-    const regConf = reactive({ enabled: false, inviteCode: '', hasInviteCode: false });
+    /* ---- 开放注册管理（默认开放，无需邀请码） ---- */
+    const regConf = reactive({ enabled: true });
     const regLoading = ref(false);
     const regBusy = ref(false);
 
@@ -304,10 +302,7 @@ const SettingsPage = {
       regLoading.value = true;
       try {
         const r = await api.get('/auth/register-conf');
-        regConf.enabled = !!r.enabled;
-        // 兼容旧后端回显：只取「是否已设置」，绝不把回显的明文填进输入框
-        regConf.hasInviteCode = r.hasInviteCode ?? !!r.inviteCode;
-        regConf.inviteCode = '';
+        regConf.enabled = r.enabled !== false;
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -316,28 +311,11 @@ const SettingsPage = {
     }
 
     async function saveRegConf() {
-      const code = regConf.inviteCode.trim();
-      if (regConf.enabled) {
-        if (code) {
-          if (!/^[A-Za-z0-9-]{6,32}$/.test(code)) {
-            toast('邀请码需 6-32 位（字母/数字/短横线）', 'error');
-            return;
-          }
-        } else if (!regConf.hasInviteCode) {
-          toast('请设置邀请码（6-32 位，字母/数字/短横线）', 'error');
-          return;
-        }
-        // code 为空且已设置 → 不传 inviteCode，保持原码不变
-      }
       regBusy.value = true;
       try {
-        const body = { enabled: regConf.enabled };
-        if (code) body.inviteCode = code;
-        const r = await api.post('/auth/register-conf', body);
+        const r = await api.post('/auth/register-conf', { enabled: regConf.enabled });
         regConf.enabled = !!r.enabled;
-        regConf.hasInviteCode = r.hasInviteCode ?? (regConf.enabled ? (code ? true : regConf.hasInviteCode) : false);
-        regConf.inviteCode = '';
-        toast(regConf.enabled ? '已开放注册，请把邀请码发给需要开账套的人' : '已关闭注册');
+        toast(regConf.enabled ? '已开放注册（无需邀请码）' : '已关闭注册');
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -703,26 +681,16 @@ const SettingsPage = {
         </div>
       </template>
 
-      <!-- 开放注册（邀请码）：系统所有者允许其他人自建独立账套 -->
+      <!-- 开放注册：默认开放，无需邀请码；系统所有者可随时开关 -->
       <template v-if="isOwner">
-        <div class="card-title" style="margin:24px 0 4px">开放注册（邀请码）</div>
+        <div class="card-title" style="margin:24px 0 4px">开放注册</div>
         <div class="muted" style="font-size:12.5px;margin-bottom:12px">
-          开启后，登录页「创建账套」将开放：对方凭你的邀请码即可自建一个<b>完全独立的新账套</b>（数据互不相通）。
-          适合把服务暴露到公网（内网穿透）后给朋友用；不开启时外人无法注册。
+          默认已开放注册且<b>无需邀请码</b>：新用户在登录页点击「创建账套」即可自助注册并创建<b>完全独立的新账套</b>（数据互不相通）。
+          若仅需自用不再新增账套，可在此随时关闭。仅系统所有者（首个账套）可管理此项。
         </div>
         <div class="de-grid" style="grid-template-columns:auto 1fr;align-items:center;column-gap:12px;row-gap:8px">
-          <label style="font-weight:500">开放注册</label>
-          <div><el-switch v-model="regConf.enabled" @change="regConf.enabled ? null : saveRegConf()"/></div>
-          <label style="font-weight:500">邀请码</label>
-          <div style="display:flex;gap:8px;max-width:420px">
-            <input v-model="regConf.inviteCode" class="finp" style="flex:1;text-transform:none"
-                   :placeholder="regConf.hasInviteCode ? '已设置，留空保持不变，输入新码可更换' : '6-32 位（字母/数字/短横线）'" maxlength="32" :disabled="!regConf.enabled"/>
-            <button class="btn primary" :disabled="regBusy || !regConf.enabled" @click="saveRegConf">{{ regBusy ? '保存中…' : '保存' }}</button>
-          </div>
-        </div>
-        <div class="muted" style="font-size:12px;margin-top:6px">
-          邀请码状态：<b>{{ regConf.hasInviteCode ? '已设置' : '未设置' }}</b>；出于安全考虑，页面不再显示原邀请码。
-          关闭注册会立即生效并清除已保存的邀请码；再次开启需重新设置邀请码。仅系统所有者（首个账套）可管理此项。
+          <label style="font-weight:500">允许新用户自助创建账套</label>
+          <div><el-switch v-model="regConf.enabled" :disabled="regBusy" @change="saveRegConf"/></div>
         </div>
       </template>
     </div>

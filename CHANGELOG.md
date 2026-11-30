@@ -2,6 +2,12 @@
 
 本项目遵循「版本 = 一轮审查 + 修复」的节奏。带 ⚠️ 的条目为影响账务正确性或安全性的修复。
 
+## v0.6.2（2026-11-30）
+
+开放注册体验与发布流水线优化（发布安装包 `zhanhui-jxc-setup-0.6.2.exe`）：
+- **默认开放自助注册且免邀请码**：`global.register` 默认开启（`enabled: true`）且移除所有管理员邀请码校验与输入项；新用户在登录页点击「创建账套」即可直接注册并自动初始化独立账套，系统所有者（首个账套管理员）仍可在设置页随时关闭或重新开启开放注册；`/api/auth/status` 同步返回 `registerEnabled`。
+- **Release 工作流防分裂加固**：`.github/workflows/release.yml` 在执行 `electron-builder --win --publish always` 前预创建对应 tag 的 GitHub Release，避免并行上传产生重复 Release。
+
 ## v0.6.1（2026-11-30）
 
 安全、运维与交付增强（发布安装包 `zhanhui-jxc-setup-0.6.1.exe`）：

@@ -2021,4 +2021,113 @@ describe('Phase 3 Integration Tests: Security, Validation, Concurrency, Idempote
       initConfig({ persistSecret: false });
     }
   });
+
+  it('allows open registration by default without inviteCode and honors owner toggle', async () => {
+    const rTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jxc-open-reg-'));
+    let rDb: ReturnType<typeof openDb> | null = null;
+    let rServer: http.Server | null = null;
+    try {
+      process.env.ORANGE_DATA_DIR = rTmp;
+      process.env.AUTO_BACKUP_ENABLED = '0';
+      resetConfigForTest();
+      const cfg = initConfig({ persistSecret: false });
+      rDb = openDb(cfg.dbPath);
+      migrate(rDb);
+      const app = createApp(rDb, cfg);
+      rServer = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const base = `http://127.0.0.1:${(rServer.address() as AddressInfo).port}/api`;
+
+      // 1. Empty DB status reports registerEnabled=true
+      const st0 = (await (await fetch(`${base}/auth/status`)).json()) as {
+        initialized: boolean;
+        registerEnabled: boolean;
+      };
+      assert.equal(st0.initialized, false);
+      assert.equal(st0.registerEnabled, true);
+
+      // 2. First account initializes owner team 1
+      const firstReg = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'owner1', password: 'OwnerPass!2026', teamName: '主账套' }),
+      });
+      assert.equal(firstReg.status, 200);
+      const ownerJson = (await firstReg.json()) as { token: string; teamId: number };
+      assert.equal(ownerJson.teamId, 1);
+      const ownerHdr = { Authorization: `Bearer ${ownerJson.token}`, 'content-type': 'application/json' };
+
+      // 3. Second user can self-register an independent team without inviteCode
+      const openReg = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'openuser2', password: 'OpenPass!2026', teamName: '开放账套2' }),
+      });
+      assert.equal(openReg.status, 200);
+      const openJson = (await openReg.json()) as { token: string; teamId: number };
+      assert.ok(openJson.teamId > 1);
+      const team2Hdr = { Authorization: `Bearer ${openJson.token}`, 'content-type': 'application/json' };
+
+      const me2 = await fetch(`${base}/auth/me`, { headers: team2Hdr });
+      assert.equal(me2.status, 200);
+
+      // 4. Non-owner admin gets 403 on GET/POST /auth/register-conf
+      const nonOwnerGet = await fetch(`${base}/auth/register-conf`, { headers: team2Hdr });
+      assert.equal(nonOwnerGet.status, 403);
+      const nonOwnerPost = await fetch(`${base}/auth/register-conf`, {
+        method: 'POST',
+        headers: team2Hdr,
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(nonOwnerPost.status, 403);
+
+      // 5. Owner can close registration and block subsequent self-registration
+      const disableRes = await fetch(`${base}/auth/register-conf`, {
+        method: 'POST',
+        headers: ownerHdr,
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(disableRes.status, 200);
+      const disableJson = (await disableRes.json()) as { enabled: boolean; hasInviteCode: boolean };
+      assert.equal(disableJson.enabled, false);
+      assert.equal(disableJson.hasInviteCode, false);
+
+      const stClosed = (await (await fetch(`${base}/auth/status`)).json()) as { registerEnabled: boolean };
+      assert.equal(stClosed.registerEnabled, false);
+
+      const blockedReg = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'blockeduser', password: 'Blocked!2026', teamName: '被拒账套' }),
+      });
+      assert.equal(blockedReg.status, 400);
+
+      // 6. Owner can re-open registration without an inviteCode
+      const enableRes = await fetch(`${base}/auth/register-conf`, {
+        method: 'POST',
+        headers: ownerHdr,
+        body: JSON.stringify({ enabled: true }),
+      });
+      assert.equal(enableRes.status, 200);
+      const enableJson = (await enableRes.json()) as { enabled: boolean; hasInviteCode: boolean };
+      assert.equal(enableJson.enabled, true);
+      assert.equal(enableJson.hasInviteCode, false);
+
+      const reopenedReg = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'openuser3', password: 'OpenPass!2026', teamName: '开放账套3' }),
+      });
+      assert.equal(reopenedReg.status, 200);
+    } finally {
+      if (rServer) await new Promise<void>((resolve) => rServer!.close(() => resolve()));
+      if (rDb) rDb.close();
+      fs.rmSync(rTmp, { recursive: true, force: true });
+      process.env.ORANGE_DATA_DIR = tmpDir;
+      delete process.env.AUTO_BACKUP_ENABLED;
+      resetConfigForTest();
+      initConfig({ persistSecret: false });
+    }
+  });
 });

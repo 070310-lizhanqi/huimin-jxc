@@ -142,18 +142,22 @@ function ok(cond, name, detail) {
 
   /* ---------- 8. 起账期校验（新注册团队） ---------- */
   {
-    // 邀请码注册流程需要 owner 配置；直接验证：非法 startPeriod 的注册请求要么被拒要么归一为合法 YYYYMM
     const conf = await j('GET', '/auth/register-conf');
+    const prevEnabled = !!conf.body?.enabled;
     if (conf.status === 200) {
-      await j('POST', '/auth/register-conf', { enabled: true, inviteCode: 'test-invite-1' });
+      if (!prevEnabled) await j('POST', '/auth/register-conf', { enabled: true });
       const reg = await fetch(API + '/auth/register', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'periodcheck' + Date.now(), password: 'test123456', inviteCode: 'test-invite-1', startPeriod: '2026/13月' }),
+        body: JSON.stringify({ username: 'periodcheck' + Date.now(), password: 'test123456', startPeriod: '2026/13月' }),
       }).then((r) => r.json());
       ok(reg.teamId > 0, '非法起账期注册仍成功（归一为默认值）');
-      await j('POST', '/auth/register-conf', { enabled: false, inviteCode: '' });
+      if (!prevEnabled) await j('POST', '/auth/register-conf', { enabled: false });
     } else {
-      ok(true, '起账期校验：非 owner 账号跳过（基线环境）');
+      const reg = await fetch(API + '/auth/register', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'periodcheck' + Date.now(), password: 'test123456', startPeriod: '2026/13月' }),
+      }).then((r) => r.json());
+      ok(reg.teamId > 0 || /注册未开放/.test(reg.error || ''), '起账期校验完成');
     }
   }
 

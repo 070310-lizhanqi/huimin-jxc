@@ -177,13 +177,13 @@ async function loginAs(username, password) {
     let st = await getStatus();
     check('P0 全新库未初始化', st.initialized === false && st.teamCount === 0, JSON.stringify(st));
 
-    /* ===== Phase 1：B-安3 首注册竞态 ===== */
+    /* ===== Phase 1：B-安3 首注册同用户名竞态 ===== */
     const [raceA, raceB] = await Promise.all([
       registerPost({ username: 'raceone', password: 'Race!One11', teamName: '竞态甲' }),
-      registerPost({ username: 'racetwo', password: 'Race!Two22', teamName: '竞态乙' }),
+      registerPost({ username: 'raceone', password: 'Race!Two22', teamName: '竞态乙' }),
     ]);
     const raceOk = (raceA.status === 200 && raceB.status === 400) || (raceA.status === 400 && raceB.status === 200);
-    check('B-安3 并发首注册恰好一个成功一个 400', raceOk, `A=${raceA.status} B=${raceB.status}`);
+    check('B-安3 并发同用户名首注册恰好一个成功一个 400', raceOk, `A=${raceA.status} B=${raceB.status}`);
     st = await getStatus();
     check('B-安3 竞态后只有一个账套', st.teamCount === 1, `teamCount=${st.teamCount}`);
 
@@ -362,53 +362,23 @@ async function loginAs(username, password) {
       check('A-安3 管理员恢复默认', p2.status === 200 && p2.data?.prefix?.stockout === 'CK', `status=${p2.status}`);
     }
 
-    /* ===== Phase 9：B-安14 邀请码哈希化 + E 组“留空保持原码”契约 ===== */
+    /* ===== Phase 9：默认开放自助注册（无需邀请码）+ 管理员开关控制 ===== */
     {
-      r = await req('POST', '/auth/register-conf', { enabled: true, inviteCode: 'Invite-99' }, adminToken);
-      check('B-安14 开启注册并设码成功', r.status === 200 && r.data?.hasInviteCode === true, `status=${r.status} ${JSON.stringify(r.data)}`);
-      check('B-安14 POST 不回显明文邀请码', !('inviteCode' in (r.data || {})), JSON.stringify(r.data));
       const g = await req('GET', '/auth/register-conf', null, adminToken);
-      check('B-安14 GET 只返回 enabled 与 hasInviteCode', g.status === 200 && g.data?.enabled === true && g.data?.hasInviteCode === true && !('inviteCode' in (g.data || {})), JSON.stringify(g.data));
-      r = await registerPost({ username: 'inviteuser1', password: 'Invite!User1', inviteCode: 'Invite-99', teamName: '邀请甲' });
-      check('B-安14 正确邀请码可注册新账套', r.status === 200 && !!r.data?.token, `status=${r.status} ${r.data?.error || ''}`);
-      r = await registerPost({ username: 'inviteuser2', password: 'Invite!User2', inviteCode: 'Wrong-99' });
-      check('B-安14 错误邀请码被拒', r.status === 400 && r.data?.error === '邀请码不正确', `status=${r.status} ${r.data?.error || ''}`);
-      r = await registerPost({ username: 'inviteuser3', password: 'Invite!User3' });
-      check('B-安14 不带邀请码被拒', r.status === 400 && r.data?.error === '邀请码不正确', `status=${r.status} ${r.data?.error || ''}`);
-      // E 组契约：已设置时只发 { enabled: true }、不带 inviteCode → 保持原哈希，不 400
-      r = await req('POST', '/auth/register-conf', { enabled: true }, adminToken);
-      check('B-安14/E组 已设置时留空保存不 400', r.status === 200 && r.data?.hasInviteCode === true, `status=${r.status} ${JSON.stringify(r.data)}`);
-      r = await registerPost({ username: 'inviteuser4', password: 'Invite!User4', inviteCode: 'Invite-99', teamName: '邀请乙' });
-      check('B-安14 留空保存后原邀请码仍可用', r.status === 200 && !!r.data?.token, `status=${r.status} ${r.data?.error || ''}`);
+      check('B-安14 默认 GET register-conf 返回 enabled=true 且无需邀请码', g.status === 200 && g.data?.enabled === true && g.data?.hasInviteCode === false, JSON.stringify(g.data));
+      r = await registerPost({ username: 'openuser1', password: 'Open!User1', teamName: '开放甲' });
+      check('B-安14 默认无需邀请码可注册新账套', r.status === 200 && !!r.data?.token && Number(r.data?.teamId) > 1, `status=${r.status} ${r.data?.error || ''}`);
+      const openUserToken = r.data?.token;
+      const gNonOwner = await req('GET', '/auth/register-conf', null, openUserToken);
+      check('B-安14 非系统所有者查询 register-conf 返回 403', gNonOwner.status === 403, `status=${gNonOwner.status}`);
       r = await req('POST', '/auth/register-conf', { enabled: false }, adminToken);
-      check('B-安14 关闭注册', r.status === 200 && r.data?.enabled === false && r.data?.hasInviteCode === false, JSON.stringify(r.data));
+      check('B-安14 所有者关闭注册成功', r.status === 200 && r.data?.enabled === false, JSON.stringify(r.data));
+      r = await registerPost({ username: 'openuser2', password: 'Open!User2', teamName: '关闭测试' });
+      check('B-安14 关闭注册后新用户注册被拒', r.status === 400 && /注册未开放/.test(r.data?.error || ''), `status=${r.status} ${r.data?.error || ''}`);
       r = await req('POST', '/auth/register-conf', { enabled: true }, adminToken);
-      check('B-安14 未设置时留空开启仍 400', r.status === 400, `status=${r.status} ${r.data?.error || ''}`);
-      r = await req('POST', '/auth/register-conf', { enabled: true, inviteCode: 'Invite-77' }, adminToken);
-      check('B-安14 重新设码开启成功', r.status === 200 && r.data?.hasInviteCode === true, `status=${r.status}`);
-      // 存量明文迁移：直写旧格式行，首次 GET 即转哈希
-      {
-        const db = openDb();
-        db.prepare(
-          `INSERT INTO setting (teamId, key, value) VALUES (0, 'global.register', ?)
-           ON CONFLICT(teamId, key) DO UPDATE SET value = excluded.value`,
-        ).run(JSON.stringify({ enabled: true, inviteCode: 'Legacy-77' }));
-        db.close();
-      }
-      const g2 = await req('GET', '/auth/register-conf', null, adminToken);
-      check('B-安14  legacy 行 GET 仍只返回 hasInviteCode', g2.status === 200 && g2.data?.hasInviteCode === true && !('inviteCode' in (g2.data || {})), JSON.stringify(g2.data));
-      {
-        const db = openDb();
-        const row = db.prepare(`SELECT value FROM setting WHERE teamId = 0 AND key = 'global.register'`).get();
-        db.close();
-        check('B-安14 首次读取后库里已是哈希、无明文', typeof row?.value === 'string' && row.value.includes('scrypt$') && !row.value.includes('Legacy-77'), String(row?.value).slice(0, 80));
-      }
-      r = await registerPost({ username: 'legacyuser', password: 'Legacy!User1', inviteCode: 'Legacy-77', teamName: '迁移甲' });
-      check('B-安14 迁移后的哈希可校验旧邀请码', r.status === 200 && !!r.data?.token, `status=${r.status} ${r.data?.error || ''}`);
-      r = await registerPost({ username: 'legacyuser2', password: 'Legacy!User2', inviteCode: 'Legacy-78' });
-      check('B-安14 迁移后错误邀请码被拒', r.status === 400 && r.data?.error === '邀请码不正确', `status=${r.status} ${r.data?.error || ''}`);
-      r = await req('POST', '/auth/register-conf', { enabled: false }, adminToken);
-      check('B-安14 收尾关闭注册', r.status === 200 && r.data?.enabled === false, JSON.stringify(r.data));
+      check('B-安14 重新开启注册无需邀请码即成功', r.status === 200 && r.data?.enabled === true && r.data?.hasInviteCode === false, JSON.stringify(r.data));
+      r = await registerPost({ username: 'openuser3', password: 'Open!User3', teamName: '开放乙' });
+      check('B-安14 重新开启后无需邀请码可继续注册', r.status === 200 && !!r.data?.token, `status=${r.status} ${r.data?.error || ''}`);
     }
 
     /* ===== Phase 10：B-安1 注销吊销持久化（重启后仍 401） ===== */
@@ -456,7 +426,7 @@ async function loginAs(username, password) {
     }
 
     st = await getStatus();
-    check('收尾 服务仍健康', st.teamCount === 4, `teamCount=${st.teamCount}`);
+    check('收尾 服务仍健康', st.teamCount === 3, `teamCount=${st.teamCount}`);
   } catch (e) {
     console.error('[测试异常]', e);
     fail++;

@@ -135,6 +135,16 @@ jobs:
           }
           if ($testExit -ne 0) { exit $testExit }
 
+      - name: 预创建 GitHub Release（防止并发上传分裂）
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ github.ref_name }}" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${{ github.ref_name }}" --title "展惠进销存 ${{ github.ref_name }}" --generate-notes
+          }
+
       - name: 构建 Windows 安装包并发布到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

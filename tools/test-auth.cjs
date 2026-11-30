@@ -30,7 +30,7 @@ function check(name, cond, extra = '') {
   // 3. 正确登录
   r = await req('POST', '/auth/login', { username: 'admin', password: 'B2cost!9Xq' });
   check('正确密码登录成功', r.status === 200 && !!r.data?.token, `status=${r.status}`);
-  const token = r.data?.token;
+  let token = r.data?.token;
   const teamId = r.data?.user?.teamId;
 
   // 4. me 接口
@@ -78,10 +78,17 @@ function check(name, cond, extra = '') {
   check('改密码时原密码错误被拒', r.status === 400, `status=${r.status}`);
   r = await req('POST', '/auth/password', { oldPassword: 'B2cost!9Xq', newPassword: 'B2cost!9Xq' }, token);
   check('改密码成功（同密码回写）', r.status === 200, `status=${r.status}`);
+  if (r.data?.token) token = r.data.token;
 
-  // 13. 重复注册
-  r = await req('POST', '/auth/register', { username: 'admin2', password: 'B2cost!9Xq' });
-  check('已有账套时禁止再注册新团队', r.status === 400, `status=${r.status} ${r.data?.error || ''}`);
+  // 13. 重复用户名被拒 & 注册开关可控制
+  r = await req('POST', '/auth/register', { username: 'admin', password: 'B2cost!9Xq' });
+  check('重复用户名注册被拒', r.status === 400, `status=${r.status} ${r.data?.error || ''}`);
+  r = await req('POST', '/auth/register-conf', { enabled: false }, token);
+  check('管理员关闭注册成功', r.status === 200 && r.data?.enabled === false, `status=${r.status}`);
+  r = await req('POST', '/auth/register', { username: `blocked_${Date.now()}`, password: 'B2cost!9Xq' });
+  check('关闭注册后新用户注册被拒', r.status === 400, `status=${r.status} ${r.data?.error || ''}`);
+  r = await req('POST', '/auth/register-conf', { enabled: true }, token);
+  check('管理员重新开启注册（无需邀请码）', r.status === 200 && r.data?.enabled === true, `status=${r.status}`);
 
   const pass = results.filter((x) => x.ok).length;
 

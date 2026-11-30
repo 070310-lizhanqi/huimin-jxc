@@ -4,11 +4,12 @@
 const LoginPage = {
   setup() {
     const mode = ref('login'); // login | register
-    const form = reactive({ username: '', password: '', password2: '', teamName: '', inviteCode: '' });
+    const form = reactive({ username: '', password: '', password2: '', teamName: '' });
     const err = ref('');
     const busy = ref(false);
     const firstRun = ref(false); // 系统尚未初始化 → 默认注册并填账套名
-    const initialized = ref(false); // 已有账套 → 注册需要邀请码
+    const initialized = ref(false);
+    const registerEnabled = ref(true);
     // 记住用户名：存 localStorage（不存密码），下次登录自动回填
     const REMEMBER_KEY = 'oc_login_username';
     form.username = localStorage.getItem(REMEMBER_KEY) || '';
@@ -17,6 +18,7 @@ const LoginPage = {
       try {
         const s = await api.get('/auth/status');
         initialized.value = !!s.initialized;
+        registerEnabled.value = s.registerEnabled !== false;
         if (!s.initialized) {
           mode.value = 'register';
           firstRun.value = true;
@@ -50,10 +52,6 @@ const LoginPage = {
           err.value = '两次输入的密码不一致';
           return;
         }
-        if (initialized.value && !form.inviteCode.trim()) {
-          err.value = '请输入管理员提供的邀请码';
-          return;
-        }
       }
       busy.value = true;
       try {
@@ -65,7 +63,6 @@ const LoginPage = {
                 username: form.username.trim(),
                 password: form.password,
                 teamName: form.teamName.trim() || '我的账套',
-                ...(initialized.value ? { inviteCode: form.inviteCode.trim() } : {}),
               };
         const r = await api.post(path, body);
         // B-前5：令牌由服务端经 Set-Cookie 下发，body 里的 token 前端直接忽略
@@ -92,7 +89,7 @@ const LoginPage = {
       }
     }
 
-    return { mode, form, err, busy, firstRun, initialized, submit, switchMode };
+    return { mode, form, err, busy, firstRun, initialized, registerEnabled, submit, switchMode };
   },
   template: `
   <div class="login-wrap">
@@ -101,7 +98,7 @@ const LoginPage = {
         <span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-1.2 0-2.2.6-3 1.6-.7-.5-1.6-.8-2.5-.8-2.4 0-4.3 1.9-4.3 4.3 0 .5.1 1 .3 1.5C5 11.6 4 13.2 4 15c0 1.6.8 3 2 3.9-.3.6-.5 1.3-.5 2 0 2.4 1.9 4.3 4.3 4.3.6 0 1.2-.1 1.7-.4.7 1.2 2 2 3.5 2s2.8-.8 3.5-2c.5.3 1.1.4 1.7.4 2.4 0 4.3-1.9 4.3-4.3 0-.7-.2-1.4-.5-2 1.2-.9 2-2.3 2-3.9 0-1.8-1-3.4-2.5-4.4.2-.5.3-1 .3-1.5 0-2.4-1.9-4.3-4.3-4.3-.9 0-1.8.3-2.5.8C18.2 4.6 17.2 4 16 4z" fill="#f26f21"/><path d="M11.5 13.5c0 1.4 1.1 2.5 2.5 2.5s2.5-1.1 2.5-2.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg></span>
         <span class="t">展惠进销存</span>
       </div>
-      <p class="login-sub">{{ mode === 'login' ? '登录你的账套，开始今天的经营' : (firstRun ? '首次使用，请创建管理员账号与账套' : '新建管理员账号') }}</p>
+      <p class="login-sub">{{ mode === 'login' ? '登录你的账套，开始今天的经营' : (firstRun ? '首次使用，请创建管理员账号与账套' : '注册新账号并创建独立账套') }}</p>
       <el-form @submit.prevent="submit" label-position="top">
         <el-form-item label="用户名">
           <el-input v-model="form.username" size="large" placeholder="请输入用户名" autocomplete="username" clearable @keyup.enter="submit"/>
@@ -112,9 +109,6 @@ const LoginPage = {
         <el-form-item label="密码">
           <el-input v-model="form.password" type="password" size="large" :placeholder="mode === 'register' ? '至少 8 位' : '请输入密码'" show-password autocomplete="current-password" @keyup.enter="submit"/>
         </el-form-item>
-        <el-form-item v-if="mode === 'register' && initialized" label="邀请码">
-          <el-input v-model="form.inviteCode" size="large" placeholder="请向已有账套的管理员索取" clearable @keyup.enter="submit"/>
-        </el-form-item>
         <el-form-item v-if="mode === 'register'" label="确认密码">
           <el-input v-model="form.password2" type="password" size="large" placeholder="再次输入密码" show-password autocomplete="new-password" @keyup.enter="submit"/>
         </el-form-item>
@@ -124,8 +118,8 @@ const LoginPage = {
         </el-button>
       </el-form>
       <div class="login-foot">
-        <template v-if="mode === 'login'">还没有账号？<a @click="switchMode">创建账套</a></template>
-        <template v-else>已有账号？<a @click="switchMode">返回登录</a></template>
+        <template v-if="mode === 'login' && (!initialized || registerEnabled)">还没有账号？<a @click="switchMode">创建账套</a></template>
+        <template v-else-if="mode === 'register'">已有账号？<a @click="switchMode">返回登录</a></template>
       </div>
     </div>
   </div>`,
